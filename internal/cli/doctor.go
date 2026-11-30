@@ -140,7 +140,7 @@ func checkShimFiles() doctorCheck {
 			// Installing an already-installed version is a no-op, so the
 			// remedy has to say so.
 			if len(names) == 0 {
-				return doctorResult{remediation: "no shims found; run 'llamavm install <version>' (uninstall the version first if it is already installed)"}
+				return doctorResult{remediation: "no shims found; run 'llamavm install <version>' (an already-installed version works too: it reinstalls the shims without rebuilding)"}
 			}
 
 			// Skew is judged against ~/.llamavm/current. Without a usable
@@ -162,7 +162,7 @@ func checkShimFiles() doctorCheck {
 			}
 			if len(orphans) > 0 {
 				return doctorResult{remediation: fmt.Sprintf(
-					"no installed version provides %s; remove with: rm %s (installing a new version or uninstalling one also prunes them)",
+					"no installed version provides %s; run 'llamavm install <an installed tag>' to prune them, or remove with: rm %s",
 					strings.Join(orphans, ", "), shimPathsForRm(orphans))}
 			}
 			res := doctorResult{ok: true}

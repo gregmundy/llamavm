@@ -56,7 +56,18 @@ func runInstall(ctx context.Context, deps *Deps, requested string) error {
 
 	if deps.Store.IsInstalled(tag) {
 		fmt.Fprintf(deps.Stdout, "%s is already installed\n", tag)
-		return nil
+		// Still leave a working setup behind: `install` is what doctor
+		// and the shim's own error point at. No network, no rebuild.
+		names, err := shimNames(filepath.Join(deps.Store.VersionDir(tag), "bin"))
+		if err != nil {
+			return fmt.Errorf("list %s binaries: %w", tag, err)
+		}
+		if len(names) > 0 {
+			if err := deps.ShimInstaller.EnsureInstalled(deps.Store.ShimsDir(), names); err != nil {
+				return fmt.Errorf("install shims: %w", err)
+			}
+		}
+		return settleShimsAndActive(deps, tag)
 	}
 
 	if err := deps.GitHub.TagExists(ctx, tag); err != nil {
@@ -125,16 +136,24 @@ func runInstall(ctx context.Context, deps *Deps, requested string) error {
 		return fmt.Errorf("install shims: %w", err)
 	}
 
-	// Prune shims that no installed version provides, typically tools an
-	// older build shipped and upstream has since dropped. Non-fatal: the
-	// install itself succeeded.
+	elapsed := time.Since(start).Round(time.Second)
+	fmt.Fprintf(deps.Stdout, "Installed %s in %s with %s\n", tag, elapsed, summarizeShims(discovered))
+	return settleShimsAndActive(deps, tag)
+}
+
+// settleShimsAndActive finishes an install of tag, fresh or repeated:
+// it prunes shims no installed version provides and makes tag active
+// when nothing usable is, printing a line for each thing it changed.
+func settleShimsAndActive(deps *Deps, tag string) error {
+	// Typically tools an older build shipped and upstream has since
+	// dropped. Non-fatal: the install itself succeeded.
 	pruned, err := cleanupOrphanedShims(deps)
 	if err != nil {
 		fmt.Fprintf(deps.Stderr, "llamavm: warning: cleaning up shims: %v\n", err)
 	}
 
-	// Activate the new version when nothing usable is active: either no
-	// active version is set, or ~/.llamavm/current names a tag that is not
+	// Activate tag when nothing usable is active: either no active
+	// version is set, or ~/.llamavm/current names a tag that is not
 	// installed (a removed or never-finished build). An installed active
 	// version is left alone.
 	dangling := ""
@@ -153,8 +172,6 @@ func runInstall(ctx context.Context, deps *Deps, requested string) error {
 		dangling = active
 	}
 
-	elapsed := time.Since(start).Round(time.Second)
-	fmt.Fprintf(deps.Stdout, "Installed %s in %s with %s\n", tag, elapsed, summarizeShims(discovered))
 	if len(pruned) > 0 {
 		fmt.Fprintf(deps.Stdout, "Pruned shims that no installed version provides: %s\n", strings.Join(pruned, ", "))
 	}

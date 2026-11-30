@@ -690,3 +690,95 @@ func contains(slice []string, want string) bool {
 	}
 	return false
 }
+
+// `install <tag>` on a tag that is already installed must still leave a
+// working setup behind: it is the command doctor and the shim's error
+// both point at. It reconciles shims (adds missing ones, hands every name
+// to the shim installer so stale copies are refreshed, prunes orphans)
+// and fixes a dangling active version — without touching the network or
+// rebuilding.
+func TestInstall_AlreadyInstalledRepairsShimsAndActive(t *testing.T) {
+	store := newRealPathStore(t, "v1.0.0")
+	bin := filepath.Join(store.root, "versions", "v1.0.0", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"llama-cli", "llama-server"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(store.ShimsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"llama-cli", "llama-gone"} {
+		if err := os.WriteFile(filepath.Join(store.ShimsDir(), name), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetActive("b9222"); err != nil {
+		t.Fatal(err)
+	}
+
+	deps, g, b, r, si := newInstallDeps(t, store)
+	out, _, err := runRoot(t, deps, "install", "v1.0.0")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if !strings.Contains(out, "already installed") {
+		t.Errorf("stdout = %q, want 'already installed'", out)
+	}
+	if g.calledTag != "" || len(r.calls) != 0 || b.srcDir != "" {
+		t.Errorf("repair must not hit the network or rebuild; gh=%q, calls=%d, build=%q", g.calledTag, len(r.calls), b.srcDir)
+	}
+	if len(si.gotNames) != 1 || strings.Join(si.gotNames[0], ",") != "llama-cli,llama-server" {
+		t.Errorf("shim installer got %v, want one call with [llama-cli llama-server]", si.gotNames)
+	}
+	if _, err := os.Stat(filepath.Join(store.ShimsDir(), "llama-gone")); !os.IsNotExist(err) {
+		t.Errorf("llama-gone should be pruned; stat err = %v", err)
+	}
+	if !strings.Contains(out, "llama-gone") {
+		t.Errorf("stdout = %q, want it to name the pruned shim", out)
+	}
+	if active, _ := store.Active(); active != "v1.0.0" {
+		t.Errorf("active = %q, want v1.0.0 (dangling b9222 replaced)", active)
+	}
+	if !strings.Contains(out, "Active version was b9222 (not installed); now v1.0.0") {
+		t.Errorf("stdout = %q, want the dangling-active notice", out)
+	}
+}
+
+// With nothing to repair, re-installing stays quiet and leaves a healthy
+// active version alone.
+func TestInstall_AlreadyInstalledLeavesHealthySetupAlone(t *testing.T) {
+	store := newRealPathStore(t, "b5046", "v1.0.0")
+	for _, tag := range []string{"b5046", "v1.0.0"} {
+		bin := filepath.Join(store.root, "versions", tag, "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "llama-cli"), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(store.ShimsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.ShimsDir(), "llama-cli"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetActive("b5046"); err != nil {
+		t.Fatal(err)
+	}
+	deps, _, _, _, _ := newInstallDeps(t, store)
+	out, _, err := runRoot(t, deps, "install", "v1.0.0")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if active, _ := store.Active(); active != "b5046" {
+		t.Errorf("active = %q, want b5046 unchanged", active)
+	}
+	if strings.Contains(out, "Pruned") || strings.Contains(out, "not installed") {
+		t.Errorf("stdout = %q, want only the already-installed line", out)
+	}
+}
