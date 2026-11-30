@@ -72,8 +72,9 @@ type Resolver interface {
 }
 
 // ShimInstaller writes shim binaries into the shims directory, one per
-// requested name. Implementations must be idempotent: calling
-// EnsureInstalled twice with the same args is a no-op the second time.
+// requested name, replacing any existing shim that differs from the current
+// shim binary. Implementations must be idempotent: calling EnsureInstalled
+// twice with the same args is a no-op the second time.
 type ShimInstaller interface {
 	EnsureInstalled(shimsDir string, names []string) error
 }

@@ -36,11 +36,15 @@ func runDoctor(ctx context.Context, deps *Deps) error {
 	checks := allDoctorChecks()
 	failed := 0
 	for _, c := range checks {
-		if c.run(ctx, deps) {
-			fmt.Fprintf(deps.Stdout, "✓ %s\n", c.label)
-		} else {
-			fmt.Fprintf(deps.Stdout, "✗ %s: %s\n", c.label, c.remediation)
+		res := c.evaluate(ctx, deps)
+		if !res.ok {
+			fmt.Fprintf(deps.Stdout, "✗ %s: %s\n", c.label, res.remediation)
 			failed++
+			continue
+		}
+		fmt.Fprintf(deps.Stdout, "✓ %s\n", c.label)
+		if res.note != "" {
+			fmt.Fprintf(deps.Stdout, "  note: %s\n", res.note)
 		}
 	}
 	if failed > 0 {
@@ -69,10 +73,29 @@ func allDoctorChecks() []doctorCheck {
 
 // doctorCheck pairs a human-readable label and remediation hint with the
 // predicate that determines pass/fail. run returns true on pass.
+//
+// A check whose remedy depends on what it finds, or that can pass with a
+// caveat, sets diagnose instead of run and remediation.
 type doctorCheck struct {
 	label       string
 	remediation string
 	run         func(ctx context.Context, deps *Deps) bool
+	diagnose    func(ctx context.Context, deps *Deps) doctorResult
+}
+
+// doctorResult is the outcome of one check. remediation is printed when ok
+// is false; note is printed under a passing check.
+type doctorResult struct {
+	ok          bool
+	remediation string
+	note        string
+}
+
+func (c doctorCheck) evaluate(ctx context.Context, deps *Deps) doctorResult {
+	if c.diagnose != nil {
+		return c.diagnose(ctx, deps)
+	}
+	return doctorResult{ok: c.run(ctx, deps), remediation: c.remediation}
 }
 
 func checkRootDir() doctorCheck {
@@ -88,39 +111,78 @@ func checkRootDir() doctorCheck {
 	}
 }
 
+// checkShimFiles verifies that every llama-* shim can resolve under some
+// installed version. It separates two situations the shim layer produces:
+//
+//   - Orphans: no installed version provides the binary, so the shim fails
+//     whatever version is active. This fails the check and names them.
+//   - Version skew: another installed version provides the binary but the
+//     active one doesn't. The shim works after `llamavm use`, so this is a
+//     note on a passing check.
 func checkShimFiles() doctorCheck {
 	return doctorCheck{
-		label:       "every ~/.llamavm/shims/llama-* shim resolves to a binary in the active version",
-		remediation: "run 'llamavm install <version>' (or reinstall to pick up shims for new tools)",
-		run: func(_ context.Context, deps *Deps) bool {
-			shimsDir := deps.Store.ShimsDir()
-			entries, err := os.ReadDir(shimsDir)
+		label: "every ~/.llamavm/shims/llama-* shim resolves to a binary in an installed version",
+		diagnose: func(_ context.Context, deps *Deps) doctorResult {
+			names, err := shimNames(deps.Store.ShimsDir())
 			if err != nil {
-				return false
+				return doctorResult{remediation: err.Error()}
 			}
-			// Need at least one llama-* shim to consider this check passing —
-			// catches the "no install has run yet" state.
+			tags, err := deps.Store.List()
+			if err != nil {
+				return doctorResult{remediation: err.Error()}
+			}
+			if len(tags) == 0 {
+				// Any shim present is an orphan. Install creates shims and
+				// prunes orphans, so it is the one remedy needed.
+				return doctorResult{remediation: "no version is installed, so no shim can resolve; run 'llamavm install latest'"}
+			}
+			// Need at least one llama-* shim to consider this check passing.
+			// Installing an already-installed version is a no-op, so the
+			// remedy has to say so.
+			if len(names) == 0 {
+				return doctorResult{remediation: "no shims found; run 'llamavm install <version>' (uninstall the version first if it is already installed)"}
+			}
+
+			// Skew is judged against ~/.llamavm/current. Without a usable
+			// active version there is nothing to compare; checks #4 and #5
+			// report that state directly.
 			active, _ := deps.Store.Active()
-			seen := 0
-			for _, e := range entries {
-				name := e.Name()
-				if !strings.HasPrefix(name, llamaBinaryPrefix) {
-					continue
-				}
-				seen++
-				if active == "" {
-					// Can't verify the shim resolves without an active version.
-					// Subsequent checks (#4, #5) cover that case directly.
-					continue
-				}
-				binPath := filepath.Join(deps.Store.VersionDir(active), "bin", name)
-				if _, err := os.Stat(binPath); err != nil {
-					return false
+			if !deps.Store.IsInstalled(active) {
+				active = ""
+			}
+			var orphans, skewed []string
+			for _, name := range names {
+				providers := shimProviders(deps.Store, tags, name)
+				switch {
+				case len(providers) == 0:
+					orphans = append(orphans, name)
+				case active != "" && !versionProvides(deps.Store, active, name):
+					skewed = append(skewed, fmt.Sprintf("%s (in %s)", name, strings.Join(providers, ", ")))
 				}
 			}
-			return seen > 0
+			if len(orphans) > 0 {
+				return doctorResult{remediation: fmt.Sprintf(
+					"no installed version provides %s; remove with: rm %s (installing a new version or uninstalling one also prunes them)",
+					strings.Join(orphans, ", "), shimPathsForRm(orphans))}
+			}
+			res := doctorResult{ok: true}
+			if len(skewed) > 0 {
+				res.note = fmt.Sprintf("not in the active version %s, but provided by another installed version: %s",
+					active, strings.Join(skewed, "; "))
+			}
+			return res
 		},
 	}
+}
+
+// shimPathsForRm renders names as arguments to rm, using the same
+// ~/.llamavm/shims spelling as the check labels.
+func shimPathsForRm(names []string) string {
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = "~/.llamavm/shims/" + name
+	}
+	return strings.Join(paths, " ")
 }
 
 func checkShimsOnPATH() doctorCheck {

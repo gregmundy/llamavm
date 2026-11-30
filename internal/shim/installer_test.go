@@ -1,6 +1,7 @@
 package shim
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -68,32 +69,161 @@ func TestInstaller_HonoursDynamicNamesList(t *testing.T) {
 }
 
 func TestInstaller_IsIdempotent(t *testing.T) {
+	// A second call with nothing changed must not rewrite any shim. A
+	// rewrite goes through temp+rename, which yields a new file, so
+	// os.SameFile on the before/after FileInfo detects it.
 	src := writeFakeShim(t, "v1")
 	shimsDir := filepath.Join(t.TempDir(), "shims")
-	calls := 0
-	inst := &Installer{Source: func() (string, error) {
-		calls++
-		return src, nil
-	}}
+	inst := &Installer{Source: func() (string, error) { return src, nil }}
 	if err := inst.EnsureInstalled(shimsDir, testShimNames); err != nil {
 		t.Fatal(err)
 	}
-	mutated := filepath.Join(shimsDir, "llama-cli")
-	if err := os.WriteFile(mutated, []byte("user-modified"), 0o755); err != nil {
-		t.Fatal(err)
+	before := map[string]os.FileInfo{}
+	for _, name := range testShimNames {
+		fi, err := os.Stat(filepath.Join(shimsDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = fi
 	}
 	if err := inst.EnsureInstalled(shimsDir, testShimNames); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(mutated)
+	for _, name := range testShimNames {
+		after, err := os.Stat(filepath.Join(shimsDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(before[name], after) {
+			t.Errorf("%s was rewritten although it already matched the source", name)
+		}
+	}
+	entries, err := os.ReadDir(shimsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "user-modified" {
-		t.Fatalf("idempotent install overwrote existing shim: body = %q", string(got))
+	if len(entries) != len(testShimNames) {
+		t.Errorf("shims dir has %d entries, want %d (leftover temp file?)", len(entries), len(testShimNames))
 	}
-	if calls == 0 {
-		t.Fatal("Source was never called")
+}
+
+func TestInstaller_ReplacesStaleShims(t *testing.T) {
+	// After a llamavm upgrade the source shim binary changes. Shims that
+	// are already installed must pick up the new bytes, or a fix to the
+	// shim never reaches them.
+	src := writeFakeShim(t, "shim-v2")
+	shimsDir := filepath.Join(t.TempDir(), "shims")
+	if err := os.MkdirAll(shimsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := map[string]string{
+		"llama-cli":    "shim-v1",              // same size, different bytes
+		"llama-server": "an-older-longer-shim", // different size
+	}
+	for name, body := range stale {
+		if err := os.WriteFile(filepath.Join(shimsDir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inst := &Installer{Source: func() (string, error) { return src, nil }}
+	if err := inst.EnsureInstalled(shimsDir, testShimNames); err != nil {
+		t.Fatalf("EnsureInstalled: %v", err)
+	}
+	for _, name := range testShimNames {
+		got, err := os.ReadFile(filepath.Join(shimsDir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if string(got) != "shim-v2" {
+			t.Errorf("%s body = %q, want shim-v2", name, string(got))
+		}
+		fi, err := os.Stat(filepath.Join(shimsDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&0o100 == 0 {
+			t.Errorf("%s is not executable after replacement: mode=%v", name, fi.Mode())
+		}
+	}
+	entries, err := os.ReadDir(shimsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(testShimNames) {
+		t.Errorf("shims dir has %d entries, want %d (leftover temp file?)", len(entries), len(testShimNames))
+	}
+}
+
+func TestInstaller_ComparesWholeFileNotJustTheStart(t *testing.T) {
+	// A real shim binary is a few MB, so the comparison spans many reads.
+	// A same-size shim that differs only in its last byte is still stale;
+	// an identical one must be left in place.
+	body := bytes.Repeat([]byte("llamavm-shim"), 20000) // 240 KB
+	src := filepath.Join(t.TempDir(), "llamavm-shim")
+	if err := os.WriteFile(src, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shimsDir := filepath.Join(t.TempDir(), "shims")
+	if err := os.MkdirAll(shimsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := append([]byte(nil), body...)
+	stale[len(stale)-1] ^= 0xff
+	stalePath := filepath.Join(shimsDir, "llama-cli")
+	samePath := filepath.Join(shimsDir, "llama-server")
+	if err := os.WriteFile(stalePath, stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(samePath, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sameBefore, err := os.Stat(samePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inst := &Installer{Source: func() (string, error) { return src, nil }}
+	if err := inst.EnsureInstalled(shimsDir, []string{"llama-cli", "llama-server"}); err != nil {
+		t.Fatalf("EnsureInstalled: %v", err)
+	}
+	got, err := os.ReadFile(stalePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, body) {
+		t.Error("shim differing only in its last byte was not replaced")
+	}
+	sameAfter, err := os.Stat(samePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(sameBefore, sameAfter) {
+		t.Error("identical multi-chunk shim was rewritten")
+	}
+}
+
+func TestInstaller_LeavesShimsOutsideNamesAlone(t *testing.T) {
+	// Only the requested names are reconciled; a stale shim for a tool
+	// that only another installed version ships is not this call's job.
+	src := writeFakeShim(t, "shim-v2")
+	shimsDir := filepath.Join(t.TempDir(), "shims")
+	if err := os.MkdirAll(shimsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(shimsDir, "llama-other")
+	if err := os.WriteFile(other, []byte("shim-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst := &Installer{Source: func() (string, error) { return src, nil }}
+	if err := inst.EnsureInstalled(shimsDir, testShimNames); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "shim-v1" {
+		t.Errorf("llama-other body = %q, want it untouched", string(got))
 	}
 }
 

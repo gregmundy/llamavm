@@ -120,7 +120,9 @@ Run any subcommand with `--help` for full options.
 
 After the build completes, llamavm scans `<version>/source/build/bin/` for executable files matching `llama-*` and drops a small Go shim binary into `~/.llamavm/shims/` for each one — typically ~50 tools per current llama.cpp release (`llama-cli`, `llama-server`, `llama-bench`, `llama-embedding`, `llama-tokenize`, `llama-perplexity`, `llama-mtmd-cli`, ...). Future llama.cpp releases that ship new tools get shimmed automatically with no llamavm change. When invoked, each shim walks up from the current directory looking for `.llama-version`, then falls back to `~/.llamavm/current`, then `exec`s the corresponding binary inside the resolved version's directory. Shim overhead is under 50ms.
 
-`llamavm uninstall <tag>` removes the version and garbage-collects shims that no remaining install provides; shared shims (still backed by another version) are kept. If you upgraded llamavm itself and want a previously-installed version's full shim set, just reinstall that tag — the new shims will land in `~/.llamavm/shims/` regardless of which version is currently active.
+`llamavm install` and `llamavm uninstall` both garbage-collect shims that no installed version provides (tools dropped upstream). A shim still backed by any installed version is kept, so `llamavm use <older tag>` keeps working. `install` also replaces existing shims that differ from the current `llamavm-shim` binary, so shim fixes from a llamavm upgrade arrive with the next version you install. `llamavm doctor` fails on orphan shims and names them; a shim that only a non-active version provides is reported as a note.
+
+Installing a tag that is already installed does nothing. To rebuild a version's shim set, uninstall the tag and install it again.
 
 ## Uninstall
 

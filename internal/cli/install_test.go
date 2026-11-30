@@ -535,6 +535,79 @@ func TestInstall_NoDanglingNoticeOnFirstInstall(t *testing.T) {
 	}
 }
 
+// seedShimPruneFixture gives store an already-installed b9009 that ships
+// llama-cli and llama-old-only, and a shims dir holding those two plus
+// llama-gone (which no installed version provides) and a non-llama file.
+func seedShimPruneFixture(t *testing.T, store *realPathStore) {
+	t.Helper()
+	oldBin := filepath.Join(store.root, "versions", "b9009", "bin")
+	if err := os.MkdirAll(oldBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"llama-cli", "llama-old-only"} {
+		if err := os.WriteFile(filepath.Join(oldBin, name), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.installed = append(store.installed, "b9009")
+	if err := store.SetActive("b9009"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(store.ShimsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"llama-cli", "llama-old-only", "llama-gone", "not-our-shim"} {
+		if err := os.WriteFile(filepath.Join(store.ShimsDir(), name), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestInstall_PrunesShimsNoInstalledVersionProvides(t *testing.T) {
+	store := newRealPathStore(t)
+	seedShimPruneFixture(t, store)
+	deps, _, _, _, _ := newInstallDeps(t, store)
+
+	out, _, err := runRoot(t, deps, "install", "v1.0.0")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	shims := store.ShimsDir()
+	if _, err := os.Stat(filepath.Join(shims, "llama-gone")); !os.IsNotExist(err) {
+		t.Errorf("llama-gone should be pruned (no installed version provides it); stat err = %v", err)
+	}
+	// b9009 still provides it, so `llamavm use b9009` must keep working.
+	if _, err := os.Stat(filepath.Join(shims, "llama-old-only")); err != nil {
+		t.Errorf("llama-old-only should remain (b9009 provides it): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shims, "llama-cli")); err != nil {
+		t.Errorf("llama-cli should remain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shims, "not-our-shim")); err != nil {
+		t.Errorf("non-llama file should not be touched: %v", err)
+	}
+	if !strings.Contains(out, "llama-gone") {
+		t.Errorf("stdout = %q, want it to name the pruned shim llama-gone", out)
+	}
+	if strings.Contains(out, "llama-old-only") {
+		t.Errorf("stdout = %q, must not report llama-old-only as pruned", out)
+	}
+}
+
+func TestInstall_FailureDoesNotPruneShims(t *testing.T) {
+	store := newRealPathStore(t)
+	seedShimPruneFixture(t, store)
+	deps, _, b, _, _ := newInstallDeps(t, store)
+	b.err = errors.New("cmake exited 1")
+
+	if _, _, err := runRoot(t, deps, "install", "v1.0.0"); err == nil {
+		t.Fatal("expected error on build failure")
+	}
+	if _, err := os.Stat(filepath.Join(store.ShimsDir(), "llama-gone")); err != nil {
+		t.Errorf("a failed install must not prune shims: %v", err)
+	}
+}
+
 func TestInstall_BuildFailureIsAtomic(t *testing.T) {
 	store := newRealPathStore(t)
 	deps, _, b, _, _ := newInstallDeps(t, store)

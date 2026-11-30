@@ -131,7 +131,7 @@ func TestUninstall_OrphanShimsAreCleanedUp(t *testing.T) {
 	// Re-run the cleanup pass — fakeStore.Remove doesn't touch disk, so the
 	// orphan check during runUninstall above ran with b9009's bin still
 	// present. Run cleanup directly to test the post-removal state.
-	if err := cleanupOrphanedShims(deps); err != nil {
+	if _, err := cleanupOrphanedShims(deps); err != nil {
 		t.Fatalf("cleanupOrphanedShims: %v", err)
 	}
 

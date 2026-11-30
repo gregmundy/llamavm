@@ -125,6 +125,14 @@ func runInstall(ctx context.Context, deps *Deps, requested string) error {
 		return fmt.Errorf("install shims: %w", err)
 	}
 
+	// Prune shims that no installed version provides, typically tools an
+	// older build shipped and upstream has since dropped. Non-fatal: the
+	// install itself succeeded.
+	pruned, err := cleanupOrphanedShims(deps)
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "llamavm: warning: cleaning up shims: %v\n", err)
+	}
+
 	// Activate the new version when nothing usable is active: either no
 	// active version is set, or ~/.llamavm/current names a tag that is not
 	// installed (a removed or never-finished build). An installed active
@@ -147,6 +155,9 @@ func runInstall(ctx context.Context, deps *Deps, requested string) error {
 
 	elapsed := time.Since(start).Round(time.Second)
 	fmt.Fprintf(deps.Stdout, "Installed %s in %s with %s\n", tag, elapsed, summarizeShims(discovered))
+	if len(pruned) > 0 {
+		fmt.Fprintf(deps.Stdout, "Pruned shims that no installed version provides: %s\n", strings.Join(pruned, ", "))
+	}
 	if dangling != "" {
 		fmt.Fprintf(deps.Stdout, "Active version was %s (not installed); now %s\n", dangling, tag)
 	}
