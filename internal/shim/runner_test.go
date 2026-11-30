@@ -127,6 +127,33 @@ func TestRun_BinaryMissing_Exit127(t *testing.T) {
 	}
 }
 
+func TestRun_BinaryMissing_SuggestsRemedy(t *testing.T) {
+	// The active tag has no such binary (often because the tag isn't
+	// installed at all). The message must say what to run next.
+	versionsDir := makeShimsTree(t, "v1.0.0", "llama-server")
+	var stderr bytes.Buffer
+	code := Run(Options{
+		Argv:        []string{"/shims/llama-server"},
+		Resolver:    func() (string, error) { return "b9222", nil },
+		VersionsDir: versionsDir,
+		Stderr:      &stderr,
+		ExecFn:      func(string, []string, []string) error { t.Fatal("exec should not run"); return nil },
+	})
+	if code != 127 {
+		t.Fatalf("exit code = %d, want 127", code)
+	}
+	got := stderr.String()
+	for _, want := range []string{
+		"llama-server not found for active version b9222",
+		"llamavm use <installed tag>",
+		"llamavm install latest",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("stderr = %q, want it to contain %q", got, want)
+		}
+	}
+}
+
 func TestRun_ExecFails_Exit127(t *testing.T) {
 	versionsDir := makeShimsTree(t, "b5046", "llama-cli")
 	var stderr bytes.Buffer

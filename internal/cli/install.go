@@ -125,17 +125,31 @@ func runInstall(ctx context.Context, deps *Deps, requested string) error {
 		return fmt.Errorf("install shims: %w", err)
 	}
 
-	// Set active if no active version is set.
-	if _, err := deps.Store.Active(); errors.Is(err, version.ErrNoActiveVersion) {
+	// Activate the new version when nothing usable is active: either no
+	// active version is set, or ~/.llamavm/current names a tag that is not
+	// installed (a removed or never-finished build). An installed active
+	// version is left alone.
+	dangling := ""
+	active, err := deps.Store.Active()
+	switch {
+	case errors.Is(err, version.ErrNoActiveVersion):
 		if err := deps.Store.SetActive(tag); err != nil {
 			return fmt.Errorf("set active: %w", err)
 		}
-	} else if err != nil {
+	case err != nil:
 		return fmt.Errorf("read active: %w", err)
+	case !deps.Store.IsInstalled(active):
+		if err := deps.Store.SetActive(tag); err != nil {
+			return fmt.Errorf("set active: %w", err)
+		}
+		dangling = active
 	}
 
 	elapsed := time.Since(start).Round(time.Second)
 	fmt.Fprintf(deps.Stdout, "Installed %s in %s with %s\n", tag, elapsed, summarizeShims(discovered))
+	if dangling != "" {
+		fmt.Fprintf(deps.Stdout, "Active version was %s (not installed); now %s\n", dangling, tag)
+	}
 	return nil
 }
 

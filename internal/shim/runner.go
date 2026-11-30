@@ -43,7 +43,9 @@ func Run(opts Options) int {
 
 	bin := filepath.Join(opts.VersionsDir, tag, "bin", name)
 	if _, statErr := os.Stat(bin); statErr != nil {
-		fmt.Fprintf(opts.Stderr, "llamavm: %s not found for active version %s (%v)\n", name, tag, statErr)
+		fmt.Fprintf(opts.Stderr,
+			"llamavm: %s not found for active version %s (%v)\nrun 'llamavm use <installed tag>' or 'llamavm install latest'\n",
+			name, tag, statErr)
 		return ExitNotFound
 	}
 

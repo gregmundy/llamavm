@@ -497,6 +497,44 @@ func TestInstall_KeepsActiveOnSecondInstall(t *testing.T) {
 	}
 }
 
+func TestInstall_ReplacesDanglingActive(t *testing.T) {
+	// ~/.llamavm/current names a tag that isn't installed (the build was
+	// removed or never finished). Installing must activate the new version
+	// and say so, otherwise every shim keeps failing until a manual `use`.
+	store := newRealPathStore(t)
+	if err := store.SetActive("b9222"); err != nil {
+		t.Fatal(err)
+	}
+	deps, _, _, _, _ := newInstallDeps(t, store)
+	out, _, err := runRoot(t, deps, "install", "v1.0.0")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	active, err := store.Active()
+	if err != nil {
+		t.Fatalf("Active: %v", err)
+	}
+	if active != "v1.0.0" {
+		t.Fatalf("active = %q, want v1.0.0 (dangling b9222 must be replaced)", active)
+	}
+	want := "Active version was b9222 (not installed); now v1.0.0"
+	if !strings.Contains(out, want) {
+		t.Fatalf("stdout = %q, want it to contain %q", out, want)
+	}
+}
+
+func TestInstall_NoDanglingNoticeOnFirstInstall(t *testing.T) {
+	store := newRealPathStore(t)
+	deps, _, _, _, _ := newInstallDeps(t, store)
+	out, _, err := runRoot(t, deps, "install", "v1.0.0")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if strings.Contains(out, "not installed") {
+		t.Fatalf("stdout = %q, want no dangling-active notice on a first install", out)
+	}
+}
+
 func TestInstall_BuildFailureIsAtomic(t *testing.T) {
 	store := newRealPathStore(t)
 	deps, _, b, _, _ := newInstallDeps(t, store)
