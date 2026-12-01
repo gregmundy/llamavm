@@ -107,24 +107,24 @@ func parseLlamaTag(s string) parsedTag {
 		if n, ok := parseTagNumber(rest); ok {
 			return parsedTag{kind: tagBuild, nums: [3]int{n}}
 		}
-		return parsedTag{}
+		return parsedTag{kind: tagOther}
 	}
 	if rest, ok := strings.CutPrefix(s, "v"); ok {
 		parts := strings.Split(rest, ".")
 		if len(parts) != 3 {
-			return parsedTag{}
+			return parsedTag{kind: tagOther}
 		}
 		var nums [3]int
 		for i, part := range parts {
 			n, ok := parseTagNumber(part)
 			if !ok {
-				return parsedTag{}
+				return parsedTag{kind: tagOther}
 			}
 			nums[i] = n
 		}
 		return parsedTag{kind: tagSemver, nums: nums}
 	}
-	return parsedTag{}
+	return parsedTag{kind: tagOther}
 }
 
 // parseTagNumber parses a non-empty run of ASCII digits. Unlike
