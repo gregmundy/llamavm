@@ -49,6 +49,25 @@ llamavm pin b9009           # writes .llama-version here
 
 `llama-cli`, `llama-server`, and `llama-quantize` are now on your PATH and dispatch to the active version automatically. Per-directory pinning takes precedence over the global `current` file.
 
+## Release channels
+
+```bash
+llamavm list-remote --channel all --limit 10
+llamavm list-remote --channel stable
+llamavm list-remote --channel nightly --all
+
+llamavm install latest --channel stable
+llamavm use latest --channel stable
+llamavm install latest --channel nightly
+llamavm use latest --channel nightly
+```
+
+`install latest` still uses GitHub’s designated stable release. Explicit `stable` takes the first non-prerelease in GitHub’s release list. Explicit `nightly` checks all pages for the most recently published `b<digits>` prerelease, breaking publication-time ties by numeric build number. This can take several API requests. Drafts are excluded.
+
+`list-remote` shows both channels by default and labels each release using GitHub’s prerelease flag. `--limit` counts matching releases (default 30). `--all` removes the limit within the selected channel.
+
+`use latest` works offline. By default it ranks `vX.Y.Z` above `b<digits>` above other names. With a channel it compares only installed semver tags for stable or numeric build tags for nightly, so `b10000` beats `b9999`. A missing match gives an error. For an exact tag, omit the channel flag, as in `llamavm install b9009`.
+
 ## Diagnostics
 
 `llamavm info` is the one-screen view of what's running and why:
@@ -100,7 +119,7 @@ Internally this drives `llama-bench` with `-p 256 -n 128 -ngl 99 -r 1` against y
 | Command | What it does |
 | --- | --- |
 | `llamavm install <tag>` | Build the given llama.cpp release tag and install it |
-| `llamavm install latest` | Resolve the most recent release and install it |
+| `llamavm install latest` | Install GitHub’s designated stable release |
 | `llamavm uninstall <tag>` | Remove a previously installed version |
 | `llamavm list` | Show installed versions; active one marked with `*` |
 | `llamavm list-remote` | Show the most recent llama.cpp releases on GitHub |

@@ -162,16 +162,20 @@ func (g *fakeGitHub) TagExists(ctx context.Context, tag string) error {
 	g.calledTag = tag
 	return g.tagErr
 }
-func (g *fakeGitHub) ListReleases(ctx context.Context, limit int, all bool) ([]string, error) {
+func (g *fakeGitHub) Releases(ctx context.Context, channel string, limit int, all bool) ([]gh.Release, error) {
 	g.listLastArgs.limit = limit
 	g.listLastArgs.all = all
 	if g.listErr != nil {
 		return nil, g.listErr
 	}
-	if all || limit >= len(g.listTags) {
-		return append([]string(nil), g.listTags...), nil
+	var releases []gh.Release
+	for _, tag := range g.listTags {
+		releases = append(releases, gh.Release{TagName: tag, Draft: new(false), Prerelease: new(true)})
+		if !all && len(releases) >= limit {
+			break
+		}
 	}
-	return append([]string(nil), g.listTags[:limit]...), nil
+	return releases, nil
 }
 
 // fakeBuilder implements Builder.

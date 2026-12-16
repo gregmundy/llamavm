@@ -37,20 +37,42 @@ func New() *Client {
 	}
 }
 
-type release struct {
-	TagName string `json:"tag_name"`
+// Release contains the metadata needed for channel selection.
+type Release struct {
+	Draft       *bool           `json:"draft"`
+	Prerelease  *bool           `json:"prerelease"`
+	PublishedAt json.RawMessage `json:"published_at"`
+	TagName     string          `json:"tag_name"`
 }
 
-// Latest resolves the most recent release tag (e.g. "b5489").
+func (r Release) Channel() string {
+	if r.Draft == nil || *r.Draft || r.Prerelease == nil {
+		return "unknown"
+	}
+	if *r.Prerelease {
+		return "nightly"
+	}
+	return "stable"
+}
+
+// Latest uses GitHub's designated stable release.
 func (c *Client) Latest(ctx context.Context) (string, error) {
 	url := c.BaseURL + "/repos/ggml-org/llama.cpp/releases/latest"
 	body, err := c.get(ctx, url)
 	if err != nil {
 		return "", err
 	}
-	var r release
+	// The latest endpoint also supports historical tag-only responses.
+	var r struct {
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
 	if err := json.Unmarshal(body, &r); err != nil {
 		return "", fmt.Errorf("decode latest: %w", err)
+	}
+	if r.Draft || r.Prerelease {
+		return "", fmt.Errorf("github: latest is a draft or prerelease")
 	}
 	if r.TagName == "" {
 		return "", fmt.Errorf("github: empty tag_name in response")
@@ -58,18 +80,28 @@ func (c *Client) Latest(ctx context.Context) (string, error) {
 	return r.TagName, nil
 }
 
-// ListReleases returns release tags newest-first. When all is true the
-// limit is ignored and the client paginates until GitHub returns a short
-// page (signalling end-of-list). When all is false the request fetches a
-// single page sized to the limit so we don't waste bandwidth on entries
-// the caller will discard.
+// ListReleases returns tags in GitHub order.
 func (c *Client) ListReleases(ctx context.Context, limit int, all bool) ([]string, error) {
-	const maxPerPage = 100
-	perPage := maxPerPage
-	if !all && limit < perPage {
-		perPage = limit
+	rels, err := c.Releases(ctx, "all", limit, all)
+	if err != nil {
+		return nil, err
 	}
 	var tags []string
+	for _, r := range rels {
+		tags = append(tags, r.TagName)
+	}
+	return tags, nil
+}
+
+// Releases applies the limit after filtering. Use full pages when searching
+// for a specific channel, since many releases may be skipped.
+func (c *Client) Releases(ctx context.Context, channel string, limit int, all bool) ([]Release, error) {
+	const maxPerPage = 100
+	perPage := maxPerPage
+	if channel == "all" && !all && limit < perPage {
+		perPage = limit
+	}
+	var matches []Release
 	for page := 1; ; page++ {
 		url := fmt.Sprintf("%s/repos/ggml-org/llama.cpp/releases?per_page=%d&page=%d",
 			c.BaseURL, perPage, page)
@@ -77,20 +109,26 @@ func (c *Client) ListReleases(ctx context.Context, limit int, all bool) ([]strin
 		if err != nil {
 			return nil, err
 		}
-		var rels []release
+		var rels []Release
 		if err := json.Unmarshal(body, &rels); err != nil {
 			return nil, fmt.Errorf("decode releases page %d: %w", page, err)
 		}
+		if rels == nil {
+			return nil, fmt.Errorf("decode releases page %d: expected array, got null", page)
+		}
 		for _, r := range rels {
-			tags = append(tags, r.TagName)
-			if !all && len(tags) >= limit {
-				return tags, nil
+			if (r.Draft != nil && *r.Draft) || r.TagName == "" || (channel != "all" && r.Channel() != channel) {
+				continue
+			}
+			matches = append(matches, r)
+			if !all && len(matches) >= limit {
+				return matches, nil
 			}
 		}
 		// Short page signals last page (GitHub fills full pages while
 		// more results remain).
 		if len(rels) < perPage {
-			return tags, nil
+			return matches, nil
 		}
 	}
 }

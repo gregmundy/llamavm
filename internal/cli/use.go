@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -10,7 +9,7 @@ import (
 )
 
 func newUseCmd(deps *Deps) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "use <version>",
 		Short: "Set the global active llama.cpp version",
 		Long: "Set the global active llama.cpp version. Pass 'latest' to pick " +
@@ -18,14 +17,20 @@ func newUseCmd(deps *Deps) *cobra.Command {
 			"GitHub). v<major>.<minor>.<patch> tags rank above b<digits> tags.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runUse(deps, args[0])
+			channel, err := channelOption(cmd, args[0])
+			if err != nil {
+				return err
+			}
+			return runUse(deps, args[0], channel)
 		},
 	}
+	cmd.Flags().String("channel", "", "select stable or nightly with latest")
+	return cmd
 }
 
-func runUse(deps *Deps, tag string) error {
+func runUse(deps *Deps, tag, channel string) error {
 	if tag == "latest" {
-		resolved, err := latestInstalled(deps.Store)
+		resolved, err := latestInstalled(deps.Store, channel)
 		if err != nil {
 			return err
 		}
@@ -43,23 +48,30 @@ func runUse(deps *Deps, tag string) error {
 
 // latestInstalled returns the newest installed tag in tagLess order.
 // Returns ErrUserError when no versions are installed.
-func latestInstalled(store Store) (string, error) {
+func latestInstalled(store Store, channel string) (string, error) {
 	tags, err := store.List()
 	if err != nil {
 		return "", fmt.Errorf("list versions: %w", err)
 	}
-	if len(tags) == 0 {
-		return "", fmt.Errorf("no versions installed; run 'llamavm install latest' first: %w", ErrUserError)
+	var best string
+	for _, tag := range tags {
+		if channel == "stable" && parseLlamaTag(tag).kind != tagSemver || channel == "nightly" && parseLlamaTag(tag).kind != tagBuild {
+			continue
+		}
+		if tagLess(best, tag) {
+			best = tag
+		}
 	}
-	sort.Slice(tags, func(i, j int) bool {
-		return tagLess(tags[i], tags[j])
-	})
-	return tags[len(tags)-1], nil
+	if best != "" {
+		return best, nil
+	}
+	if channel != "" {
+		return "", fmt.Errorf("no %s versions installed; run 'llamavm install latest --channel %s' first: %w", channel, channel, ErrUserError)
+	}
+	return "", fmt.Errorf("no versions installed; run 'llamavm install latest' first: %w", ErrUserError)
 }
 
-// tagKind ranks the tag shapes llama.cpp has used for releases, oldest
-// scheme first. Every tag of a higher kind is newer than every tag of a
-// lower kind.
+// tagKind preserves the legacy precedence for unfiltered use latest.
 type tagKind int
 
 const (
@@ -67,7 +79,7 @@ const (
 	tagOther tagKind = iota
 	// tagBuild is "b<digits>", llama.cpp's build-number releases.
 	tagBuild
-	// tagSemver is "v<major>.<minor>.<patch>", which replaced build numbers.
+	// tagSemver is "v<major>.<minor>.<patch>", used for stable releases.
 	tagSemver
 )
 
@@ -80,7 +92,7 @@ type parsedTag struct {
 
 // tagLess reports whether a is an older version than b. Semver tags
 // compare by major, minor, patch as numbers (v1.10.0 > v1.9.0); build tags
-// compare by build number (b10000 > b9999); every semver tag is newer than
+// compare by build number (b10000 > b9999); every semver tag ranks above
 // every build tag. Unrecognized names rank below both and sort as strings.
 // The result is a strict weak ordering, so it is safe for sort.Slice.
 func tagLess(a, b string) bool {

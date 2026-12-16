@@ -30,20 +30,26 @@ const llamaBinaryPrefix = "llama-"
 var validTagRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 func newInstallCmd(deps *Deps) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "install <version>",
 		Short: "Build and install a llama.cpp version from source",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runInstall(cmd.Context(), deps, args[0])
+			channel, err := channelOption(cmd, args[0])
+			if err != nil {
+				return err
+			}
+			return runInstall(cmd.Context(), deps, args[0], channel)
 		},
 	}
+	cmd.Flags().String("channel", "", "select stable or nightly with latest")
+	return cmd
 }
 
-func runInstall(ctx context.Context, deps *Deps, requested string) error {
+func runInstall(ctx context.Context, deps *Deps, requested, channel string) error {
 	tag := requested
 	if tag == "latest" {
-		resolved, err := deps.GitHub.Latest(ctx)
+		resolved, err := latestRemote(ctx, deps, channel)
 		if err != nil {
 			return fmt.Errorf("resolve latest: %w", err)
 		}
