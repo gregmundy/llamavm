@@ -3,8 +3,10 @@ package github
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -249,5 +251,74 @@ func TestClient_TokenHeader(t *testing.T) {
 	c.Token = "testtoken"
 	if _, err := c.Latest(context.Background()); err != nil {
 		t.Fatalf("Latest: %v", err)
+	}
+}
+
+type fixturePages []string
+
+func (p *fixturePages) RoundTrip(req *http.Request) (*http.Response, error) {
+	if len(*p) == 0 {
+		return nil, errors.New("unexpected request")
+	}
+	body := (*p)[0]
+	*p = (*p)[1:]
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func fixtureClient(pages ...string) *Client {
+	p := fixturePages(pages)
+	return &Client{BaseURL: "https://fixture.invalid", HTTP: &http.Client{Transport: &p}}
+}
+
+func TestReleaseFixtureFlags(t *testing.T) {
+	const body = `[
+	{"tag_name":"a"},
+	{"tag_name":"b","draft":false},
+	{"tag_name":"c","draft":null,"prerelease":true},
+	{"tag_name":"d","draft":false,"prerelease":null},
+	{"tag_name":"e","prerelease":true},
+	{"tag_name":"s","draft":false,"prerelease":false},
+	{"tag_name":"n","draft":false,"prerelease":true},
+	{"tag_name":"x","draft":true,"prerelease":false}]`
+	for channel, want := range map[string]string{"all": "a:unknown b:unknown c:unknown d:unknown e:unknown s:stable n:nightly", "stable": "s:stable", "nightly": "n:nightly"} {
+		rels, err := fixtureClient(body).Releases(t.Context(), channel, 0, true)
+		var got []string
+		for _, r := range rels {
+			got = append(got, r.TagName+":"+r.Channel())
+		}
+		if strings.Join(got, " ") != want || err != nil {
+			t.Errorf("%s: got %v, %v, want %s", channel, got, err, want)
+		}
+	}
+	if _, err := fixtureClient(`[{"tag_name":"a","draft":"false","prerelease":false}]`).Releases(t.Context(), "stable", 1, false); err == nil {
+		t.Error("accepted string draft")
+	}
+}
+
+func TestReleaseFixtureLatest(t *testing.T) {
+	for _, body := range []string{`{"tag_name":"b1"}`, `{"tag_name":"b1","published_at":"bad"}`} {
+		if got, err := fixtureClient(body).Latest(t.Context()); got != "b1" || err != nil {
+			t.Errorf("%s: %q %v", body, got, err)
+		}
+	}
+	for _, body := range []string{`{"tag_name":"b1","draft":true}`, `{"tag_name":"b1","prerelease":true}`, `{"tag_name":"b1","prerelease":1}`, `{`} {
+		if got, err := fixtureClient(body).Latest(t.Context()); got != "" || err == nil {
+			t.Errorf("accepted %s", body)
+		}
+	}
+}
+
+func TestReleaseFixturePages(t *testing.T) {
+	const entry = `{"tag_name":"b1","draft":false,"prerelease":true,"published_at":"2026-01-01T00:00:00Z"}`
+	first := "[" + strings.Repeat(entry+",", 99) + entry + "]"
+	for _, body := range []string{"null", "{}", "true"} {
+		got, err := fixtureClient(first, body).Releases(t.Context(), "nightly", 1, true)
+		if got != nil || err == nil || !strings.Contains(err.Error(), "page 2") {
+			t.Errorf("%s: got %d releases, %v", body, len(got), err)
+		}
+	}
+	got, err := fixtureClient(`[{"tag_name":"s","draft":false,"prerelease":false,"published_at":"bad"}]`).Releases(t.Context(), "stable", 1, false)
+	if err != nil || len(got) != 1 || got[0].TagName != "s" {
+		t.Errorf("stable list: %v %v", got, err)
 	}
 }

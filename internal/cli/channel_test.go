@@ -40,10 +40,10 @@ func releaseFixture(t *testing.T, pages ...string) *gh.Client {
 const mixedReleases = `[
 {"tag_name":"b99999","draft":true,"prerelease":true,"published_at":"2026-03-01T00:00:00Z"},
 {"tag_name":"v2.0.0","draft":true},
-{"tag_name":"b20000","prerelease":true,"published_at":"2026-01-01T00:00:00Z"},
-{"tag_name":"v1.1.1","prerelease":false},
-{"tag_name":"b9999","prerelease":true,"published_at":"2026-02-01T00:00:00Z"},
-{"tag_name":"b10000","prerelease":true,"published_at":"2026-02-01T00:00:00Z"}
+{"tag_name":"b20000","draft":false,"prerelease":true,"published_at":"2026-01-01T00:00:00Z"},
+{"tag_name":"v1.1.1","draft":false,"prerelease":false},
+{"tag_name":"b9999","draft":false,"prerelease":true,"published_at":"2026-02-01T00:00:00Z"},
+{"tag_name":"b10000","draft":false,"prerelease":true,"published_at":"2026-02-01T00:00:00Z"}
 ]`
 
 func TestChannelInstall(t *testing.T) {
@@ -86,7 +86,7 @@ func TestChannelErrors(t *testing.T) {
 		{"install", "latest", "--channel", "nightly"},
 		{"list-remote", "--channel", "nightly"},
 	} {
-		_, _, err := runRoot(t, &Deps{Store: &fakeStore{installed: []string{"v1.0.0"}}, GitHub: releaseFixture(t, `[{"tag_name":"b123","prerelease":false}]`)}, args...)
+		_, _, err := runRoot(t, &Deps{Store: &fakeStore{installed: []string{"v1.0.0"}}, GitHub: releaseFixture(t, `[{"tag_name":"b123","draft":false,"prerelease":false}]`)}, args...)
 		if !errors.Is(err, ErrUserError) {
 			t.Errorf("%v: %v", args, err)
 		}
@@ -94,7 +94,7 @@ func TestChannelErrors(t *testing.T) {
 }
 
 func TestChannelPages(t *testing.T) {
-	first := "[" + strings.Repeat(`{"tag_name":"b1","prerelease":true,"published_at":"2026-01-15T00:00:00Z"},`, 99) + `{"tag_name":"v3.0.0","draft":true}]`
+	first := "[" + strings.Repeat(`{"tag_name":"b1","draft":false,"prerelease":true,"published_at":"2026-01-15T00:00:00Z"},`, 99) + `{"tag_name":"v3.0.0","draft":true}]`
 	out, _, err := runRoot(t, &Deps{GitHub: releaseFixture(t, first, mixedReleases)}, "list-remote", "--channel", "stable", "--limit", "1")
 	if err != nil || out != "v1.1.1 (stable)\n" {
 		t.Fatalf("%q %v", out, err)
@@ -115,8 +115,8 @@ func TestChannelPages(t *testing.T) {
 
 func TestChannelNoFallback(t *testing.T) {
 	for _, tc := range []struct{ channel, installed, page string }{
-		{"stable", "b10000", `[{"tag_name":"v9.0.0","prerelease":true}]`},
-		{"nightly", "v1.1.1", `[{"tag_name":"b10000","prerelease":true,"published_at":null}]`},
+		{"stable", "b10000", `[{"tag_name":"v9.0.0","draft":false,"prerelease":true}]`},
+		{"nightly", "v1.1.1", `[{"tag_name":"b10000","draft":false,"prerelease":true,"published_at":null}]`},
 	} {
 		s := &fakeStore{installed: []string{tc.installed}}
 		for _, command := range []string{"use", "install"} {
@@ -124,6 +124,23 @@ func TestChannelNoFallback(t *testing.T) {
 			if !errors.Is(err, ErrUserError) || !strings.Contains(err.Error(), tc.channel) || s.hasActive {
 				t.Errorf("%s %s: active=%q err=%v", command, tc.channel, s.active, err)
 			}
+		}
+	}
+}
+
+func TestChannelPublication(t *testing.T) {
+	const invalid = `{"tag_name":"b9","draft":false,"prerelease":true,"published_at":"bad"},
+	{"tag_name":"b8","draft":false,"prerelease":true,"published_at":42},
+	{"tag_name":"b7","draft":false,"prerelease":true}`
+	for _, extra := range []string{"", `,{"tag_name":"b2","draft":false,"prerelease":true,"published_at":"2026-01-01T00:00:00Z"}`} {
+		deps := &Deps{GitHub: releaseFixture(t, "["+invalid+extra+"]")}
+		got, err := latestRemote(t.Context(), deps, "nightly")
+		if extra == "" {
+			if got != "" || !errors.Is(err, ErrUserError) || !strings.Contains(err.Error(), "no published nightly") {
+				t.Errorf("expected no published nightly, got %q, %v", got, err)
+			}
+		} else if got != "b2" || err != nil {
+			t.Errorf("expected b2, got %q, %v", got, err)
 		}
 	}
 }

@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	gh "github.com/gregmundy/llamavm/internal/github"
 	"github.com/spf13/cobra"
@@ -60,17 +62,19 @@ func latestRemote(ctx context.Context, deps *Deps, channel string) (string, erro
 	if channel == "stable" {
 		return rels[0].TagName, nil
 	}
-	var best gh.Release
+	var best string
+	var bestTime time.Time
 	for _, r := range rels {
-		if r.PublishedAt.IsZero() || parseLlamaTag(r.TagName).kind != tagBuild {
+		var published time.Time
+		if parseLlamaTag(r.TagName).kind != tagBuild || json.Unmarshal(r.PublishedAt, &published) != nil || published.IsZero() {
 			continue
 		}
-		if r.PublishedAt.After(best.PublishedAt) || (r.PublishedAt.Equal(best.PublishedAt) && tagLess(best.TagName, r.TagName)) {
-			best = r
+		if published.After(bestTime) || (published.Equal(bestTime) && tagLess(best, r.TagName)) {
+			best, bestTime = r.TagName, published
 		}
 	}
-	if best.TagName == "" {
+	if best == "" {
 		return "", fmt.Errorf("no published nightly builds found: %w", ErrUserError)
 	}
-	return best.TagName, nil
+	return best, nil
 }

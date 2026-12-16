@@ -170,7 +170,7 @@ func (g *fakeGitHub) Releases(ctx context.Context, channel string, limit int, al
 	}
 	var releases []gh.Release
 	for _, tag := range g.listTags {
-		releases = append(releases, gh.Release{TagName: tag, Prerelease: true})
+		releases = append(releases, gh.Release{TagName: tag, Draft: new(false), Prerelease: new(true)})
 		if !all && len(releases) >= limit {
 			break
 		}

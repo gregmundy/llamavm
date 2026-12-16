@@ -39,14 +39,17 @@ func New() *Client {
 
 // Release contains the metadata needed for channel selection.
 type Release struct {
-	Draft       bool      `json:"draft"`
-	Prerelease  bool      `json:"prerelease"`
-	PublishedAt time.Time `json:"published_at"`
-	TagName     string    `json:"tag_name"`
+	Draft       *bool           `json:"draft"`
+	Prerelease  *bool           `json:"prerelease"`
+	PublishedAt json.RawMessage `json:"published_at"`
+	TagName     string          `json:"tag_name"`
 }
 
 func (r Release) Channel() string {
-	if r.Prerelease {
+	if r.Draft == nil || *r.Draft || r.Prerelease == nil {
+		return "unknown"
+	}
+	if *r.Prerelease {
 		return "nightly"
 	}
 	return "stable"
@@ -59,7 +62,12 @@ func (c *Client) Latest(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var r Release
+	// The latest endpoint also supports historical tag-only responses.
+	var r struct {
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
 	if err := json.Unmarshal(body, &r); err != nil {
 		return "", fmt.Errorf("decode latest: %w", err)
 	}
@@ -105,8 +113,11 @@ func (c *Client) Releases(ctx context.Context, channel string, limit int, all bo
 		if err := json.Unmarshal(body, &rels); err != nil {
 			return nil, fmt.Errorf("decode releases page %d: %w", page, err)
 		}
+		if rels == nil {
+			return nil, fmt.Errorf("decode releases page %d: expected array, got null", page)
+		}
 		for _, r := range rels {
-			if r.Draft || r.TagName == "" || (channel != "all" && r.Channel() != channel) {
+			if (r.Draft != nil && *r.Draft) || r.TagName == "" || (channel != "all" && r.Channel() != channel) {
 				continue
 			}
 			matches = append(matches, r)
