@@ -16,10 +16,10 @@ func TestListRemote_DefaultLimitIs30(t *testing.T) {
 		t.Fatalf("list-remote: %v", err)
 	}
 	if g.listLastArgs.limit != 30 || g.listLastArgs.all {
-		t.Fatalf("ListReleases args = {limit:%d all:%v}, want {30 false}",
+		t.Fatalf("Releases args = {limit:%d all:%v}, want {30 false}",
 			g.listLastArgs.limit, g.listLastArgs.all)
 	}
-	want := "b9010 (latest)\nb9009\nb9008\n"
+	want := "b9010 (nightly)\nb9009 (nightly)\nb9008 (nightly)\n"
 	if out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
@@ -33,9 +33,9 @@ func TestListRemote_LimitFlag(t *testing.T) {
 		t.Fatalf("list-remote --limit 2: %v", err)
 	}
 	if g.listLastArgs.limit != 2 {
-		t.Fatalf("ListReleases limit = %d, want 2", g.listLastArgs.limit)
+		t.Fatalf("Releases limit = %d, want 2", g.listLastArgs.limit)
 	}
-	want := "b9010 (latest)\nb9009\n"
+	want := "b9010 (nightly)\nb9009 (nightly)\n"
 	if out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
@@ -48,7 +48,7 @@ func TestListRemote_AllFlag(t *testing.T) {
 		t.Fatalf("list-remote --all: %v", err)
 	}
 	if !g.listLastArgs.all {
-		t.Fatal("ListReleases all = false, want true when --all is passed")
+		t.Fatal("Releases all = false, want true when --all is passed")
 	}
 }
 
