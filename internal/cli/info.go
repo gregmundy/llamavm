@@ -28,7 +28,9 @@ func newInfoCmd(deps *Deps) *cobra.Command {
 			"           ~/.llamavm/current); 'explicit' when a tag arg was given\n" +
 			"  Build  - llama.cpp git SHA the binary was built from\n" +
 			"  Path   - install directory\n" +
-			"  Built  - install timestamp",
+			"  Built  - install timestamp\n" +
+			"  Tools  - whether the version has the unified llama executable\n" +
+			"           (newer releases) and how many llama-* tools it ships",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInfo(cmd.Context(), deps, args)
@@ -54,7 +56,41 @@ func runInfo(ctx context.Context, deps *Deps, args []string) error {
 	fmt.Fprintf(deps.Stdout, "Build:  %s (llama.cpp git SHA)\n", sha)
 	fmt.Fprintf(deps.Stdout, "Path:   %s\n", versionDir)
 	fmt.Fprintf(deps.Stdout, "Built:  %s\n", built)
+	fmt.Fprintf(deps.Stdout, "Tools:  %s\n", describeTools(versionDir))
 	return nil
+}
+
+// describeTools summarizes the llama tools in versionDir/bin: whether the
+// unified llama is there (newer releases only) and how many llama-* tools
+// are. Never assumes either kind exists.
+func describeTools(versionDir string) string {
+	entries, err := os.ReadDir(filepath.Join(versionDir, "bin"))
+	if err != nil {
+		return "(none found)"
+	}
+	unified, legacy := false, 0
+	for _, e := range entries {
+		switch name := e.Name(); {
+		case name == unifiedBinaryName:
+			unified = true
+		case isLlamaTool(name):
+			legacy++
+		}
+	}
+	tools := fmt.Sprintf("%d llama-* tools", legacy)
+	if legacy == 1 {
+		tools = "1 llama-* tool"
+	}
+	switch {
+	case unified && legacy > 0:
+		return "llama (unified) + " + tools
+	case unified:
+		return "llama (unified), no llama-* tools"
+	case legacy > 0:
+		return tools + " (no unified llama)"
+	default:
+		return "(none found)"
+	}
 }
 
 // resolveInfoTarget returns (tag, source-description). Source is the
