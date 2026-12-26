@@ -79,10 +79,13 @@ func TestExecProber_HangIsKilledAndReportedAsTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(n, 0); err == nil {
-		_ = syscall.Kill(n, syscall.SIGKILL)
-		t.Fatalf("background child %d survived the timeout", n)
+	// Poll: once killed, the orphan still has to be reaped by init.
+	for deadline := time.Now().Add(3 * time.Second); syscall.Kill(n, 0) == nil; {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(n, syscall.SIGKILL)
+			t.Fatalf("background child %d survived the timeout", n)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
