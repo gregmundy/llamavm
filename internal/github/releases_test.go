@@ -54,7 +54,7 @@ func TestClient_ListReleases_Limit(t *testing.T) {
 
 	c := New()
 	c.BaseURL = srv.URL
-	got, err := c.ListReleases(context.Background(), 5, false)
+	got, err := listTags(c, 5, false)
 	if err != nil {
 		t.Fatalf("ListReleases: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestClient_ListReleases_Pagination(t *testing.T) {
 
 	c := New()
 	c.BaseURL = srv.URL
-	got, err := c.ListReleases(context.Background(), 0, true)
+	got, err := listTags(c, 0, true)
 	if err != nil {
 		t.Fatalf("ListReleases all: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestClient_ListReleases_RateLimited(t *testing.T) {
 
 	c := New()
 	c.BaseURL = srv.URL
-	_, err := c.ListReleases(context.Background(), 30, false)
+	_, err := listTags(c, 30, false)
 	if !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("err = %v, want ErrRateLimited", err)
 	}
@@ -321,4 +321,17 @@ func TestReleaseFixturePages(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].TagName != "s" {
 		t.Errorf("stable list: %v %v", got, err)
 	}
+}
+
+// listTags returns the tags from an unfiltered Releases call.
+func listTags(c *Client, limit int, all bool) ([]string, error) {
+	rels, err := c.Releases(context.Background(), "all", limit, all)
+	if err != nil {
+		return nil, err
+	}
+	tags := make([]string, 0, len(rels))
+	for _, r := range rels {
+		tags = append(tags, r.TagName)
+	}
+	return tags, nil
 }

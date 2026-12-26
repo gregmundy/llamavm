@@ -49,13 +49,23 @@ func remoteReleases(ctx context.Context, deps *Deps, channel string, limit int, 
 	return rels, nil
 }
 
+// nightlyWindow is how many recent nightlies latestRemote compares: one
+// GitHub page when nearly every release is a nightly.
+const nightlyWindow = 100
+
 func latestRemote(ctx context.Context, deps *Deps, channel string) (string, error) {
 	if channel == "" {
 		return deps.GitHub.Latest(ctx)
 	}
-	// GitHub's list order can differ from publication order. Scan all
-	// nightly candidates before deciding, even after a matching page.
-	rels, err := remoteReleases(ctx, deps, channel, 1, channel == "nightly")
+	limit := 1
+	if channel == "nightly" {
+		// GitHub lists releases newest-created first, but publication order
+		// can differ slightly, so compare a window of recent nightlies.
+		// Scanning every page (~90) would exhaust the unauthenticated rate
+		// limit of 60 requests an hour.
+		limit = nightlyWindow
+	}
+	rels, err := remoteReleases(ctx, deps, channel, limit, false)
 	if err != nil {
 		return "", err
 	}

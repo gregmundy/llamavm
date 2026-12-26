@@ -62,7 +62,7 @@ llamavm install latest --channel nightly
 llamavm use latest --channel nightly
 ```
 
-`install latest` still uses GitHub’s designated stable release. Explicit `stable` takes the first non-prerelease in GitHub’s release list. Explicit `nightly` checks all pages for the most recently published `b<digits>` prerelease, breaking publication-time ties by numeric build number. This can take several API requests. Drafts are excluded.
+`install latest` still uses GitHub’s designated stable release. Explicit `stable` takes the first non-prerelease in GitHub’s release list. Explicit `nightly` compares the 100 most recent `b<digits>` prereleases (usually one API request) and picks the most recently published, breaking ties by build number. Drafts are excluded.
 
 `list-remote` shows both channels by default and labels each release using GitHub’s prerelease flag. `--limit` counts matching releases (default 30). `--all` removes the limit within the selected channel.
 
