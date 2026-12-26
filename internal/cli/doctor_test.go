@@ -140,7 +140,7 @@ func TestDoctor_ShimsDirMissingShimFiles(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected non-nil err when shim files missing")
 	}
-	if !strings.Contains(out, "✗ every ~/.llamavm/shims/llama-* shim resolves") {
+	if !strings.Contains(out, "✗ every ~/.llamavm/shims/llama and llama-* shim resolves") {
 		t.Fatalf("expected shim-resolution fail line, got:\n%s", out)
 	}
 	if !strings.Contains(out, "llamavm install") {
@@ -217,7 +217,7 @@ func TestDoctor_OrphanShimIsNamedWithWorkingRemedy(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected doctor to fail on an orphan shim\noutput:\n%s", out)
 	}
-	line := doctorLine(out, "✗ every ~/.llamavm/shims/llama-* shim")
+	line := doctorLine(out, "✗ every ~/.llamavm/shims/llama and llama-* shim")
 	if line == "" {
 		t.Fatalf("expected a failing shim line, got:\n%s", out)
 	}
@@ -387,5 +387,38 @@ func TestDoctor_XcodeCLTMissing(t *testing.T) {
 	}
 	if !strings.Contains(out, "xcode-select --install") {
 		t.Fatalf("expected xcode-select --install remediation, got:\n%s", out)
+	}
+}
+
+// The unified llama shim is checked like the llama-* shims: present only
+// in a non-active version is a note.
+func TestDoctor_LlamaShimInOtherVersionIsNote(t *testing.T) {
+	deps := doctorDepsWithVersions(t, "b5046",
+		map[string][]string{
+			"b5046":  {"llama-cli"},
+			"b13718": {"llama", "llama-cli"},
+		},
+		[]string{"llama", "llama-cli"})
+	out, _, err := runRoot(t, deps, "doctor")
+	if err != nil {
+		t.Fatalf("doctor: %v\noutput:\n%s", err, out)
+	}
+	if !strings.Contains(doctorLine(out, "note:"), "llama (in b13718)") {
+		t.Fatalf("expected a note naming llama (in b13718), got:\n%s", out)
+	}
+}
+
+// ... and with no installed version shipping llama, it is an orphan.
+func TestDoctor_OrphanLlamaShimFails(t *testing.T) {
+	deps := doctorDepsWithVersions(t, "b5046",
+		map[string][]string{"b5046": {"llama-cli"}},
+		[]string{"llama", "llama-cli"})
+	out, _, err := runRoot(t, deps, "doctor")
+	if err == nil {
+		t.Fatalf("expected doctor to fail on an orphan llama shim\noutput:\n%s", out)
+	}
+	line := doctorLine(out, "✗ every ")
+	if !strings.Contains(line, "provides llama;") || !strings.Contains(line, "~/.llamavm/shims/llama") {
+		t.Errorf("shim line must name the orphan llama: %q", line)
 	}
 }

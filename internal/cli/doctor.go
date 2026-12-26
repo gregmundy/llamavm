@@ -111,8 +111,8 @@ func checkRootDir() doctorCheck {
 	}
 }
 
-// checkShimFiles verifies that every llama-* shim can resolve under some
-// installed version. It separates two situations the shim layer produces:
+// checkShimFiles verifies that every llama and llama-* shim can resolve
+// under some installed version. It separates two situations the shim layer produces:
 //
 //   - Orphans: no installed version provides the binary, so the shim fails
 //     whatever version is active. This fails the check and names them.
@@ -121,7 +121,7 @@ func checkRootDir() doctorCheck {
 //     note on a passing check.
 func checkShimFiles() doctorCheck {
 	return doctorCheck{
-		label: "every ~/.llamavm/shims/llama-* shim resolves to a binary in an installed version",
+		label: "every ~/.llamavm/shims/llama and llama-* shim resolves to a binary in an installed version",
 		diagnose: func(_ context.Context, deps *Deps) doctorResult {
 			names, err := shimNames(deps.Store.ShimsDir())
 			if err != nil {
@@ -136,7 +136,7 @@ func checkShimFiles() doctorCheck {
 				// prunes orphans, so it is the one remedy needed.
 				return doctorResult{remediation: "no version is installed, so no shim can resolve; run 'llamavm install latest'"}
 			}
-			// Need at least one llama-* shim to consider this check passing.
+			// Need at least one llama tool shim to consider this check passing.
 			// Installing an already-installed version is a no-op, so the
 			// remedy has to say so.
 			if len(names) == 0 {

@@ -5,11 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 )
 
-// shimNames returns the sorted llama-* entries in shimsDir. Other entries
-// are ignored: llamavm never created them. A missing dir yields no names.
+// shimNames returns the sorted llama tool entries (llama and llama-*) in
+// shimsDir. Other entries are ignored: llamavm never created them. A missing dir yields no names.
 func shimNames(shimsDir string) ([]string, error) {
 	entries, err := os.ReadDir(shimsDir)
 	if err != nil {
@@ -20,7 +19,7 @@ func shimNames(shimsDir string) ([]string, error) {
 	}
 	var names []string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), llamaBinaryPrefix) {
+		if isLlamaTool(e.Name()) {
 			names = append(names, e.Name())
 		}
 	}
@@ -29,7 +28,7 @@ func shimNames(shimsDir string) ([]string, error) {
 }
 
 // versionProvides reports whether the installed version tag ships the
-// llama-* binary name.
+// llama tool name.
 func versionProvides(store Store, tag, name string) bool {
 	_, err := os.Stat(filepath.Join(store.VersionDir(tag), "bin", name))
 	return err == nil
@@ -48,7 +47,7 @@ func shimProviders(store Store, tags []string, name string) []string {
 	return providers
 }
 
-// orphanShims returns the llama-* shims that no installed version provides.
+// orphanShims returns the llama tool shims that no installed version provides.
 func orphanShims(store Store) ([]string, error) {
 	names, err := shimNames(store.ShimsDir())
 	if err != nil {
@@ -70,7 +69,7 @@ func orphanShims(store Store) ([]string, error) {
 	return orphans, nil
 }
 
-// cleanupOrphanedShims removes every llama-* shim that no installed version
+// cleanupOrphanedShims removes every llama tool shim that no installed version
 // provides and returns the names it removed. A shim backed by at least one
 // install is kept, even if the active version lacks it, so switching to
 // that version with `llamavm use` keeps working. A failed remove is
