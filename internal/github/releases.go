@@ -80,19 +80,6 @@ func (c *Client) Latest(ctx context.Context) (string, error) {
 	return r.TagName, nil
 }
 
-// ListReleases returns tags in GitHub order.
-func (c *Client) ListReleases(ctx context.Context, limit int, all bool) ([]string, error) {
-	rels, err := c.Releases(ctx, "all", limit, all)
-	if err != nil {
-		return nil, err
-	}
-	var tags []string
-	for _, r := range rels {
-		tags = append(tags, r.TagName)
-	}
-	return tags, nil
-}
-
 // Releases applies the limit after filtering. Use full pages when searching
 // for a specific channel, since many releases may be skipped.
 func (c *Client) Releases(ctx context.Context, channel string, limit int, all bool) ([]Release, error) {

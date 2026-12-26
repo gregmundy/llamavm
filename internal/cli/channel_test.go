@@ -102,9 +102,11 @@ func TestChannelPages(t *testing.T) {
 	store := newRealPathStore(t)
 	deps, _, _, _, _ := newInstallDeps(t, store)
 	deps.GitHub = releaseFixture(t, first, mixedReleases)
+	// Page 1 holds 99 nightlies, so the 100-nightly window continues onto
+	// page 2 and stops at its first nightly (b20000, published before b1).
 	_, _, err = runRoot(t, deps, "install", "latest", "--channel", "nightly")
-	if err != nil || !store.IsInstalled("b10000") {
-		t.Fatalf("expected later page build: %v", err)
+	if err != nil || !store.IsInstalled("b1") || store.IsInstalled("b10000") {
+		t.Fatalf("expected the newest build inside the window: %v", err)
 	}
 	deps.GitHub = releaseFixture(t, first, "limited")
 	_, _, err = runRoot(t, deps, "install", "latest", "--channel", "nightly")
@@ -142,5 +144,24 @@ func TestChannelPublication(t *testing.T) {
 		} else if got != "b2" || err != nil {
 			t.Errorf("expected b2, got %q, %v", got, err)
 		}
+	}
+}
+
+// A full first page of nightlies must be enough: llama.cpp has ~90 pages of
+// releases, and scanning them all exhausts the unauthenticated rate limit.
+func TestChannelNightlyReadsOnePage(t *testing.T) {
+	var rows []string
+	for i := 0; i < 100; i++ {
+		rows = append(rows, `{"tag_name":"b`+strconv.Itoa(20000-i)+`","draft":false,"prerelease":true,"published_at":"2026-01-01T00:`+strconv.Itoa(10+i%50)+`:00Z"}`)
+	}
+	page := "[" + strings.Join(rows, ",") + "]"
+	store := newRealPathStore(t)
+	deps, _, _, _, _ := newInstallDeps(t, store)
+	deps.GitHub = releaseFixture(t, page) // a second page request fails the test
+	if _, _, err := runRoot(t, deps, "install", "latest", "--channel", "nightly"); err != nil {
+		t.Fatal(err)
+	}
+	if !store.IsInstalled("b19951") {
+		t.Errorf("want b19951 (latest publish time, higher build wins the tie)")
 	}
 }
