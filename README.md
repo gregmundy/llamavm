@@ -90,6 +90,94 @@ llamavm current             # → b9010 (just the tag)
 llamavm current -v          # → b9010 (from /Users/greg/.llamavm/current)
 ```
 
+## Capability manifest
+
+`llamavm manifest [<tag>]` describes what an installed version can do: which executables it ships, whether to launch its server as `llama serve` (the unified executable) or `llama-server`, which server options it accepts, and its version output. Without a tag it describes the active version.
+
+```
+$ llamavm manifest b13718
+Tag:          b13718
+Path:         /Users/greg/.llamavm/versions/b13718
+Commit:       5595b90 (source tree)
+Version:      1.2.0-dev (build 1, commit 5595b90)
+Built with:   AppleClang 21.0.0.21000503 for Darwin arm64
+Executables:  46 (unified llama: absent)
+Server:       legacy: /Users/greg/.llamavm/versions/b13718/bin/llama-server (help: ok)
+Server flags:
+  --ple                 present
+  --load-mode           present
+  ...
+```
+
+The manifest is computed from the version directory every time you run the command, and nothing is cached, so it can't go stale when binaries are replaced. It works on installs made by any llamavm version. Detection runs only `--help` and `--version`, each with a time limit (`--timeout`, default 10s), stdin closed, `LLAMA_ARG_OFFLINE=1` set, and output capped. It never loads a model, uses the network or runs inference. If a probe fails, the command still prints the manifest and exits 0.
+
+### JSON for tools (`--json`)
+
+`llamavm manifest [<tag>] --json` prints one JSON object. llamactl and other tools should use this form rather than parsing the text output.
+
+```json
+{
+  "schema_version": 1,
+  "tag": "b13718",
+  "version_dir": "/Users/greg/.llamavm/versions/b13718",
+  "generated_at": "2026-12-26T10:00:00Z",
+  "source_commit": "5595b90",
+  "executables": {
+    "names": ["llama-bench", "llama-cli", "llama-server"],
+    "unified": "absent",
+    "legacy_server": "present"
+  },
+  "version": {
+    "probe": {"command": [".../bin/llama-server", "--version"], "status": "ok", "exit_code": 0},
+    "info": {"version": "1.2.0-dev", "build": "1", "commit": "5595b90",
+             "compiler": "AppleClang 21.0.0.21000503", "target": "Darwin arm64"},
+    "output": "version: 1.2.0-dev (build 1, commit 5595b90)\nbuilt with AppleClang 21.0.0.21000503 for Darwin arm64"
+  },
+  "unified": {"probe": null, "subcommands": null, "serve": "absent"},
+  "server": {
+    "entrypoint": "legacy",
+    "command": [".../bin/llama-server"],
+    "probe": {"command": [".../bin/llama-server", "--help"], "status": "ok", "exit_code": 0},
+    "flags": {"--ple": "present", "--load-mode": "present", "--mmproj": "present", "...": "..."},
+    "options": ["--alias", "--api-key", "...", "--port", "..."]
+  },
+  "probes": [ {"command": ["..."], "status": "ok", "exit_code": 0} ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | `1`. Incremented only for incompatible changes; new fields may be added without a bump. |
+| `source_commit` | `git rev-parse --short HEAD` of the preserved source tree, or `null`. |
+| `executables.names` | Runnable `llama` and `llama-*` entries in `<version>/bin`, sorted. Dangling symlinks are left out. |
+| `executables.unified`, `executables.legacy_server` | Whether `bin/llama` and `bin/llama-server` exist: `present` or `absent`. |
+| `version.info` | Parsed from `--version` output (asked of `llama`, then `llama-server`, then `llama-cli`), or `null` when it couldn't be parsed. `version.output` keeps the raw text. |
+| `unified.subcommands` | Commands listed by `llama --help`, or `null` unless that probe is `ok`. `unified.serve` says whether `llama serve` exists. |
+| `server.entrypoint` | `unified`, `legacy` or `none` (no server executable installed). |
+| `server.command` | The argv to launch the server with; append your own flags. Empty when `entrypoint` is `none`. |
+| `server.flags` | Each tracked flag: `--ple`, `--load-mode`, `--lazy-mode`, `--mmproj`, `--models-dir`, `--models-preset`, `--models-max`, `--jinja`, `--embedding`, `--rerank`, `--sleep-idle-seconds`. |
+| `server.options` | Every long option in the server's `--help`. |
+| `probes` | Every command run, in order, including fallbacks that weren't chosen. |
+
+Every probe has a `status`:
+
+- `ok`: exited 0 and the output was understood.
+- `unrecognized`: exited 0, but the output wasn't in a recognized format.
+- `failed`: couldn't start, or exited non-zero or abnormally. `error` holds the first stderr line, such as a dyld "Library not loaded" message.
+- `timeout`: killed after `--timeout`.
+
+`exit_code` is `null` when the process didn't exit normally.
+
+Capabilities are tri-state:
+
+- `present`: the option appears on an option line of the help output.
+- `absent`: the help probe is `ok` and the option isn't listed, or no server executable is installed.
+- `unknown`: the help probe failed, timed out or was unrecognized. Treat this as "not known", not as "unsupported".
+
+`server.options` is complete only when `server.probe.status` is `ok`. Apply the same rule to any flag that isn't tracked: if it's listed, it's present; if it's missing and the probe is `ok`, it's absent; otherwise it's unknown.
+
+The server entrypoint is chosen as follows. If `bin/llama` exists and `llama --help` doesn't rule out `serve`, llamavm probes `llama serve --help`. If that probe isn't `ok` and `bin/llama-server` exists, it probes `llama-server --help`. The first `ok` probe wins. If none is `ok`, the first candidate is reported along with its failed probe, and its flags are `unknown`.
+
 ## Benchmarking
 
 Compare every installed version against a model:
@@ -127,6 +215,7 @@ Internally this drives `llama-bench` with `-p 256 -n 128 -ngl 99 -r 1` against y
 | `llamavm current [-v]` | Print the active version (respects `.llama-version`); `-v` shows resolution source |
 | `llamavm pin <tag>` | Write `.llama-version` in the current directory |
 | `llamavm info [<tag>]` | Show tag, source, git SHA, install path, and install time |
+| `llamavm manifest [<tag>] [--json]` | Report executables, server entrypoint and server flags (present, absent or unknown) |
 | `llamavm bench <tag> --model <path>` | Benchmark a single version |
 | `llamavm bench all --model <path>` | Benchmark every installed version |
 | `llamavm doctor` | Diagnose installation and PATH configuration |

@@ -11,6 +11,7 @@ import (
 
 	"github.com/gregmundy/llamavm/internal/bench"
 	gh "github.com/gregmundy/llamavm/internal/github"
+	"github.com/gregmundy/llamavm/internal/manifest"
 	"github.com/gregmundy/llamavm/internal/version"
 )
 
@@ -97,6 +98,10 @@ type Deps struct {
 	Stderr        io.Writer
 	Now           func() time.Time
 	Getwd         func() (string, error)
+
+	// Prober runs the bounded --help / --version probes behind
+	// `llamavm manifest`.
+	Prober manifest.Prober
 
 	// LookPath wraps exec.LookPath. Doctor uses it to verify cmake and git
 	// are reachable, and to confirm a llama-* shim resolves to ~/.llamavm/shims.
