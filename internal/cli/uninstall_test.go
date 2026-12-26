@@ -145,3 +145,55 @@ func TestUninstall_OrphanShimsAreCleanedUp(t *testing.T) {
 		t.Errorf("non-llama shim should not be touched: %v", err)
 	}
 }
+
+// Removing the last version that ships the unified llama prunes its shim;
+// legacy shims still backed by another version stay.
+func TestUninstall_PrunesLlamaShimWithLastUnifiedVersion(t *testing.T) {
+	root := t.TempDir()
+	versions := filepath.Join(root, ".llamavm", "versions")
+	shimsDir := filepath.Join(root, ".llamavm", "shims")
+	layout := map[string][]string{
+		"b5046":  {"llama-cli"},
+		"b13718": {"llama", "llama-cli"},
+	}
+	for tag, names := range layout {
+		bin := filepath.Join(versions, tag, "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(bin, n), []byte("x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.MkdirAll(shimsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"llama", "llama-cli", "llamafile"} {
+		if err := os.WriteFile(filepath.Join(shimsDir, n), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &fakeStore{
+		installed:    []string{"b13718", "b5046"},
+		active:       "b5046",
+		hasActive:    true,
+		shimsDir:     shimsDir,
+		versionDirFn: func(tag string) string { return filepath.Join(versions, tag) },
+	}
+	deps := &Deps{Store: store}
+
+	if _, _, err := runRoot(t, deps, "uninstall", "b13718"); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shimsDir, "llama")); !os.IsNotExist(err) {
+		t.Errorf("llama shim should be pruned (no remaining version ships it); stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shimsDir, "llama-cli")); err != nil {
+		t.Errorf("llama-cli shim should remain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shimsDir, "llamafile")); err != nil {
+		t.Errorf("llamafile is not ours and must not be touched: %v", err)
+	}
+}

@@ -70,10 +70,10 @@ func TestDiscoverLlamaBinaries_NoMatchesIsError(t *testing.T) {
 	}
 	_, err := discoverLlamaBinaries(dir)
 	if err == nil {
-		t.Fatal("expected error when no llama-* executables found")
+		t.Fatal("expected error when no llama or llama-* executables found")
 	}
-	if !strings.Contains(err.Error(), "no llama-") {
-		t.Fatalf("err = %v, want it to mention 'no llama-'", err)
+	if !strings.Contains(err.Error(), "no llama or llama-*") {
+		t.Fatalf("err = %v, want it to mention 'no llama or llama-*'", err)
 	}
 }
 
@@ -784,5 +784,433 @@ func TestInstall_AlreadyInstalledLeavesHealthySetupAlone(t *testing.T) {
 	}
 	if strings.Contains(out, "Pruned") || strings.Contains(out, "not installed") {
 		t.Errorf("stdout = %q, want only the already-installed line", out)
+	}
+}
+
+// cloneWithBuildBinaries returns a fakeCmdRunner.cloneFn that simulates
+// git clone + build by writing each name as an executable into
+// <dst>/build/bin, plus a non-llama helper and a dylib stub.
+func cloneWithBuildBinaries(names ...string) func(args []string, dir string) error {
+	return func(args []string, dir string) error {
+		bin := filepath.Join(args[len(args)-1], "build", "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			return err
+		}
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(bin, "test-alloc"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(bin, "libllama-cli-impl.dylib"), []byte("dylib"), 0o755)
+	}
+}
+
+// rpathCalls returns the install_name_tool argument lists recorded against
+// target, in call order.
+func rpathCalls(r *fakeCmdRunner, target string) [][]string {
+	var out [][]string
+	for _, c := range r.calls {
+		if c.Name == "install_name_tool" && len(c.Args) > 0 && c.Args[len(c.Args)-1] == target {
+			out = append(out, c.Args[:len(c.Args)-1])
+		}
+	}
+	return out
+}
+
+func TestDiscoverLlamaBinaries_IncludesUnifiedLlama(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"llama", "llama-cli", "llama-server", "llamafile", "test-alloc"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := discoverLlamaBinaries(dir)
+	if err != nil {
+		t.Fatalf("discoverLlamaBinaries: %v", err)
+	}
+	if strings.Join(got, ",") != "llama,llama-cli,llama-server" {
+		t.Fatalf("got %v, want [llama llama-cli llama-server] (llamafile and test-alloc are not ours)", got)
+	}
+}
+
+func TestDiscoverLlamaBinaries_UnifiedOnly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "llama"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := discoverLlamaBinaries(dir)
+	if err != nil {
+		t.Fatalf("a build with only the unified llama is usable: %v", err)
+	}
+	if strings.Join(got, ",") != "llama" {
+		t.Fatalf("got %v, want [llama]", got)
+	}
+}
+
+// Only a genuine executable counts: a symlink named llama, a non-executable
+// file, or a directory is not the unified tool.
+func TestDiscoverLlamaBinaries_SkipsNonGenuineLlama(t *testing.T) {
+	for name, setup := range map[string]func(dir string) error{
+		"symlink": func(dir string) error {
+			return os.Symlink("llama-cli", filepath.Join(dir, "llama"))
+		},
+		"not executable": func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "llama"), []byte("x"), 0o644)
+		},
+		"directory": func(dir string) error {
+			return os.Mkdir(filepath.Join(dir, "llama"), 0o755)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "llama-cli"), []byte("x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := setup(dir); err != nil {
+				t.Fatal(err)
+			}
+			got, err := discoverLlamaBinaries(dir)
+			if err != nil {
+				t.Fatalf("discoverLlamaBinaries: %v", err)
+			}
+			if strings.Join(got, ",") != "llama-cli" {
+				t.Fatalf("got %v, want [llama-cli]", got)
+			}
+		})
+	}
+}
+
+func TestShouldRelocate_UnifiedLlama(t *testing.T) {
+	for name, want := range map[string]bool{
+		"llama":                   true,
+		"llama-cli":               true,
+		"libllama-cli-impl.dylib": true,
+		"llamafile":               false,
+		"test-alloc":              false,
+	} {
+		if got := shouldRelocate(name); got != want {
+			t.Errorf("shouldRelocate(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A build with the unified llama alongside the legacy tools: install keeps
+// llama, relocates its rpath like the llama-* tools, and shims it.
+func TestInstall_UnifiedPlusLegacyKeepsRelocatesAndShimsLlama(t *testing.T) {
+	store := newRealPathStore(t)
+	deps, _, _, r, si := newInstallDeps(t, store)
+	r.cloneFn = cloneWithBuildBinaries("llama", "llama-cli", "llama-server")
+
+	out, _, err := runRoot(t, deps, "install", "b13718")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+
+	link := filepath.Join(store.root, "versions", "b13718", "bin", "llama")
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("expected bin/llama: %v", err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("bin/llama mode = %v, want a symlink like the llama-* entries", fi.Mode())
+	}
+	if target, _ := os.Readlink(link); target != filepath.Join("..", "source", "build", "bin", "llama") {
+		t.Errorf("bin/llama -> %q, want ../source/build/bin/llama", target)
+	}
+	if fi, err := os.Stat(link); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("bin/llama must resolve to a regular file in the final dir: %v", err)
+	}
+
+	stagingBin := filepath.Join(store.root, "versions", ".staging-b13718", "source", "build", "bin")
+	calls := rpathCalls(r, filepath.Join(stagingBin, "llama"))
+	if len(calls) != 2 ||
+		strings.Join(calls[0], " ") != "-delete_rpath "+stagingBin ||
+		strings.Join(calls[1], " ") != "-add_rpath @loader_path" {
+		t.Errorf("install_name_tool on llama = %v, want delete_rpath <staging bin> then add_rpath @loader_path", calls)
+	}
+	if calls := rpathCalls(r, filepath.Join(stagingBin, "test-alloc")); len(calls) != 0 {
+		t.Errorf("test-alloc must not be relocated: %v", calls)
+	}
+
+	if len(si.gotNames) != 1 || strings.Join(si.gotNames[0], ",") != "llama,llama-cli,llama-server" {
+		t.Errorf("shim installer got %v, want [llama llama-cli llama-server]", si.gotNames)
+	}
+	if !strings.Contains(out, "3 shims: llama, llama-cli, llama-server") {
+		t.Errorf("stdout = %q, want the shim summary to include llama", out)
+	}
+}
+
+// Older releases have no unified llama: install must behave exactly as
+// before and never invent one.
+func TestInstall_LegacyOnlyHasNoLlama(t *testing.T) {
+	store := newRealPathStore(t)
+	deps, _, _, _, si := newInstallDeps(t, store)
+	if _, _, err := runRoot(t, deps, "install", "b5046"); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(store.root, "versions", "b5046", "bin", "llama")); !os.IsNotExist(err) {
+		t.Errorf("legacy-only install must not create bin/llama; lstat err = %v", err)
+	}
+	for _, name := range si.gotNames[0] {
+		if name == "llama" {
+			t.Errorf("legacy-only install shimmed llama: %v", si.gotNames[0])
+		}
+	}
+}
+
+func TestInstall_UnifiedOnly(t *testing.T) {
+	store := newRealPathStore(t)
+	deps, _, _, r, si := newInstallDeps(t, store)
+	r.cloneFn = cloneWithBuildBinaries("llama")
+	if _, _, err := runRoot(t, deps, "install", "v2.0.0"); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store.root, "versions", "v2.0.0", "bin", "llama")); err != nil {
+		t.Errorf("expected bin/llama: %v", err)
+	}
+	if len(si.gotNames) != 1 || strings.Join(si.gotNames[0], ",") != "llama" {
+		t.Errorf("shim installer got %v, want [llama]", si.gotNames)
+	}
+}
+
+// seedInstalledVersion lays out an installed version the way install
+// leaves it: source/build/bin/<name> executables and bin/<name> relative
+// symlinks for each linked name. Built-but-unlinked names model a version
+// installed by a llamavm that dropped them.
+func seedInstalledVersion(t *testing.T, store *realPathStore, tag string, built, linked []string) {
+	t.Helper()
+	vdir := filepath.Join(store.root, "versions", tag)
+	buildBin := filepath.Join(vdir, "source", "build", "bin")
+	bin := filepath.Join(vdir, "bin")
+	for _, d := range []string{buildBin, bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range built {
+		if err := os.WriteFile(filepath.Join(buildBin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range linked {
+		if err := os.Symlink(filepath.Join("..", "source", "build", "bin", name), filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A version installed before llamavm knew about the unified llama has it
+// in source/build/bin with the staging rpath, but not in bin/. A repeat
+// install adopts it: relocates the rpath, links it and shims it, without
+// a rebuild or network access.
+func TestInstall_AlreadyInstalledAdoptsUnifiedLlama(t *testing.T) {
+	store := newRealPathStore(t, "b13718")
+	seedInstalledVersion(t, store, "b13718",
+		[]string{"llama", "llama-cli", "llama-server"},
+		[]string{"llama-cli", "llama-server"})
+	if err := store.SetActive("b13718"); err != nil {
+		t.Fatal(err)
+	}
+	deps, g, b, r, si := newInstallDeps(t, store)
+
+	out, _, err := runRoot(t, deps, "install", "b13718")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if g.calledTag != "" || b.srcDir != "" {
+		t.Errorf("repair must not hit the network or rebuild; gh=%q build=%q", g.calledTag, b.srcDir)
+	}
+	for _, c := range r.calls {
+		if c.Name != "install_name_tool" {
+			t.Errorf("unexpected command %s %v", c.Name, c.Args)
+		}
+	}
+
+	vdir := filepath.Join(store.root, "versions", "b13718")
+	built := filepath.Join(vdir, "source", "build", "bin", "llama")
+	stagingBin := filepath.Join(store.root, "versions", ".staging-b13718", "source", "build", "bin")
+	calls := rpathCalls(r, built)
+	want := []string{
+		"-delete_rpath " + stagingBin,
+		"-delete_rpath @loader_path",
+		"-add_rpath @loader_path",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("install_name_tool on llama = %v, want %v", calls, want)
+	}
+	for i := range want {
+		if strings.Join(calls[i], " ") != want[i] {
+			t.Errorf("install_name_tool call %d = %v, want %q", i, calls[i], want[i])
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(vdir, "bin", "llama")); err != nil || target != filepath.Join("..", "source", "build", "bin", "llama") {
+		t.Errorf("bin/llama -> %q (%v), want ../source/build/bin/llama", target, err)
+	}
+	if len(si.gotNames) != 1 || strings.Join(si.gotNames[0], ",") != "llama,llama-cli,llama-server" {
+		t.Errorf("shim installer got %v, want [llama llama-cli llama-server]", si.gotNames)
+	}
+	if !strings.Contains(out, "Linked the unified llama executable for b13718") {
+		t.Errorf("stdout = %q, want a line saying llama was linked", out)
+	}
+}
+
+// Nothing to adopt: bin/llama already present, or no genuine llama built.
+func TestInstall_AlreadyInstalledLeavesLlamaLayoutsAlone(t *testing.T) {
+	cases := map[string]struct {
+		built, linked []string
+		extra         func(buildBin string) error
+		wantNames     string
+	}{
+		"already linked": {
+			built: []string{"llama", "llama-cli"}, linked: []string{"llama", "llama-cli"},
+			wantNames: "llama,llama-cli",
+		},
+		"legacy only": {
+			built: []string{"llama-cli"}, linked: []string{"llama-cli"},
+			wantNames: "llama-cli",
+		},
+		"llama not executable": {
+			built: []string{"llama-cli"}, linked: []string{"llama-cli"},
+			extra: func(buildBin string) error {
+				return os.WriteFile(filepath.Join(buildBin, "llama"), []byte("x"), 0o644)
+			},
+			wantNames: "llama-cli",
+		},
+		"llama is a symlink": {
+			built: []string{"llama-cli"}, linked: []string{"llama-cli"},
+			extra: func(buildBin string) error {
+				return os.Symlink("llama-cli", filepath.Join(buildBin, "llama"))
+			},
+			wantNames: "llama-cli",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := newRealPathStore(t, "b13718")
+			seedInstalledVersion(t, store, "b13718", tc.built, tc.linked)
+			if tc.extra != nil {
+				if err := tc.extra(filepath.Join(store.root, "versions", "b13718", "source", "build", "bin")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.SetActive("b13718"); err != nil {
+				t.Fatal(err)
+			}
+			deps, _, _, r, si := newInstallDeps(t, store)
+			out, _, err := runRoot(t, deps, "install", "b13718")
+			if err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			if len(r.calls) != 0 {
+				t.Errorf("expected no commands, got %+v", r.calls)
+			}
+			if strings.Contains(out, "Linked") {
+				t.Errorf("stdout = %q, want no adoption line", out)
+			}
+			if len(si.gotNames) != 1 || strings.Join(si.gotNames[0], ",") != tc.wantNames {
+				t.Errorf("shim installer got %v, want [%s]", si.gotNames, tc.wantNames)
+			}
+		})
+	}
+}
+
+// A failed rpath relocation leaves the version as it was: no bin/llama
+// pointing at a binary that cannot load its dylibs.
+func TestInstall_AlreadyInstalledAdoptionFailureIsAWarning(t *testing.T) {
+	store := newRealPathStore(t, "b13718")
+	seedInstalledVersion(t, store, "b13718",
+		[]string{"llama", "llama-cli"}, []string{"llama-cli"})
+	if err := store.SetActive("b13718"); err != nil {
+		t.Fatal(err)
+	}
+	deps, _, _, _, si := newInstallDeps(t, store)
+	deps.Git = &failingAddRpathRunner{}
+
+	_, errOut, err := runRoot(t, deps, "install", "b13718")
+	if err != nil {
+		t.Fatalf("install must still repair the rest: %v", err)
+	}
+	if !strings.Contains(errOut, "warning") || !strings.Contains(errOut, "llama") {
+		t.Errorf("stderr = %q, want a warning about llama", errOut)
+	}
+	if _, err := os.Lstat(filepath.Join(store.root, "versions", "b13718", "bin", "llama")); !os.IsNotExist(err) {
+		t.Errorf("bin/llama must not exist after a failed relocation; lstat err = %v", err)
+	}
+	if len(si.gotNames) != 1 || strings.Join(si.gotNames[0], ",") != "llama-cli" {
+		t.Errorf("shim installer got %v, want [llama-cli]", si.gotNames)
+	}
+}
+
+type failingAddRpathRunner struct{}
+
+func (failingAddRpathRunner) Run(_ context.Context, name string, args []string, _ string, _, _ io.Writer) error {
+	if name == "install_name_tool" && len(args) > 0 && args[0] == "-add_rpath" {
+		return errors.New("install_name_tool: exit status 1")
+	}
+	return nil
+}
+
+// Reinstalling a legacy-only version keeps the llama shim while another
+// installed version ships llama, so `llamavm use` back to it still works.
+func TestInstall_RepeatInstallKeepsLlamaShimForOtherVersion(t *testing.T) {
+	store := newRealPathStore(t, "b5046", "b13718")
+	seedInstalledVersion(t, store, "b5046", []string{"llama-cli"}, []string{"llama-cli"})
+	seedInstalledVersion(t, store, "b13718", []string{"llama", "llama-cli"}, []string{"llama", "llama-cli"})
+	if err := os.MkdirAll(store.ShimsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"llama", "llama-cli"} {
+		if err := os.WriteFile(filepath.Join(store.ShimsDir(), n), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetActive("b5046"); err != nil {
+		t.Fatal(err)
+	}
+	deps, _, _, _, si := newInstallDeps(t, store)
+	out, _, err := runRoot(t, deps, "install", "b5046")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store.ShimsDir(), "llama")); err != nil {
+		t.Errorf("llama shim must stay while b13718 provides it: %v", err)
+	}
+	if strings.Contains(out, "Pruned") {
+		t.Errorf("stdout = %q, want nothing pruned", out)
+	}
+	if len(si.gotNames) != 1 || strings.Join(si.gotNames[0], ",") != "llama-cli" {
+		t.Errorf("shim installer got %v, want [llama-cli]", si.gotNames)
+	}
+}
+
+// A llama shim left behind with no installed version shipping llama is an
+// orphan like any other and is pruned.
+func TestInstall_PrunesOrphanLlamaShim(t *testing.T) {
+	store := newRealPathStore(t, "b5046")
+	seedInstalledVersion(t, store, "b5046", []string{"llama-cli"}, []string{"llama-cli"})
+	if err := os.MkdirAll(store.ShimsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"llama", "llama-cli"} {
+		if err := os.WriteFile(filepath.Join(store.ShimsDir(), n), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetActive("b5046"); err != nil {
+		t.Fatal(err)
+	}
+	deps, _, _, _, _ := newInstallDeps(t, store)
+	out, _, err := runRoot(t, deps, "install", "b5046")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store.ShimsDir(), "llama")); !os.IsNotExist(err) {
+		t.Errorf("orphan llama shim should be pruned; stat err = %v", err)
+	}
+	if !strings.Contains(out, "Pruned shims that no installed version provides: llama\n") {
+		t.Errorf("stdout = %q, want llama named as pruned", out)
 	}
 }

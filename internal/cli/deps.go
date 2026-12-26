@@ -99,7 +99,7 @@ type Deps struct {
 	Getwd         func() (string, error)
 
 	// LookPath wraps exec.LookPath. Doctor uses it to verify cmake and git
-	// are reachable, and to confirm a llama-* shim resolves to ~/.llamavm/shims.
+	// are reachable, and to confirm a llama tool shim resolves to ~/.llamavm/shims.
 	LookPath func(name string) (string, error)
 	// Getenv wraps os.Getenv. Doctor reads PATH from it.
 	Getenv func(key string) string

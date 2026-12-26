@@ -191,3 +191,57 @@ func TestInfo_MissingSourceDirShowsUnknownSHA(t *testing.T) {
 
 // silence unused-import warning when tests are filtered.
 var _ = context.Background
+
+// infoToolsOutput runs `info <tag>` against a version whose bin/ holds
+// names (nil: no bin/ dir at all) and returns stdout.
+func infoToolsOutput(t *testing.T, names []string) string {
+	t.Helper()
+	versionDir := installVersionDir(t, "b13718")
+	if names != nil {
+		bin := filepath.Join(versionDir, "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(bin, n), []byte("x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	deps := &Deps{
+		Store: &fakeStore{
+			installed:    []string{"b13718"},
+			versionDirFn: func(_ string) string { return versionDir },
+		},
+		Resolver: &fakeResolver{},
+		Git:      &fakeCmdRunner{},
+		Getwd:    func() (string, error) { return "/x", nil },
+	}
+	out, _, err := runRoot(t, deps, "info", "b13718")
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	return out
+}
+
+func TestInfo_ToolsLine(t *testing.T) {
+	cases := map[string]struct {
+		names []string
+		want  string
+	}{
+		"unified plus legacy": {[]string{"llama", "llama-cli", "llama-server"}, "Tools:  llama (unified) + 2 llama-* tools\n"},
+		"legacy only":         {[]string{"llama-cli", "llama-server"}, "Tools:  2 llama-* tools (no unified llama)\n"},
+		"one legacy tool":     {[]string{"llama-cli"}, "Tools:  1 llama-* tool (no unified llama)\n"},
+		"unified only":        {[]string{"llama"}, "Tools:  llama (unified), no llama-* tools\n"},
+		"empty bin":           {[]string{}, "Tools:  (none found)\n"},
+		"missing bin":         {nil, "Tools:  (none found)\n"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			out := infoToolsOutput(t, tc.names)
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("output missing %q\nfull output:\n%s", tc.want, out)
+			}
+		})
+	}
+}

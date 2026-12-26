@@ -1,5 +1,6 @@
-// Package shim implements the llama-* shim binary entry point and the
-// installer that drops shim copies into ~/.llamavm/shims/.
+// Package shim implements the shim binary entry point for llama and the
+// llama-* tools, and the installer that drops shim copies into
+// ~/.llamavm/shims/.
 package shim
 
 import (
@@ -12,6 +13,10 @@ import (
 // ExitNotFound is the conventional exit code for "command not found"
 // (PRD §6.4 and §3.12.2 require 127 for shim resolution failures).
 const ExitNotFound = 127
+
+// unifiedName is the unified llama executable newer llama.cpp releases
+// ship alongside the llama-* tools.
+const unifiedName = "llama"
 
 // Options is the dependency surface for Run. All OS-touching behavior
 // is injected so unit tests can run without exec, syscalls, or hard-coded
@@ -41,11 +46,18 @@ func Run(opts Options) int {
 		return ExitNotFound
 	}
 
+	// The name is looked up as is: a version without the unified llama
+	// fails here rather than running a legacy llama-* tool in its place,
+	// and the other way around.
 	bin := filepath.Join(opts.VersionsDir, tag, "bin", name)
 	if _, statErr := os.Stat(bin); statErr != nil {
-		fmt.Fprintf(opts.Stderr,
-			"llamavm: %s not found for active version %s (%v)\nrun 'llamavm use <installed tag>' or 'llamavm install latest'\n",
-			name, tag, statErr)
+		fmt.Fprintf(opts.Stderr, "llamavm: %s not found for active version %s (%v)\n", name, tag, statErr)
+		if name == unifiedName && isDir(filepath.Join(opts.VersionsDir, tag, "bin")) {
+			fmt.Fprintf(opts.Stderr,
+				"llamavm: %s has no unified llama executable; older llama.cpp releases ship only the llama-* tools (for example llama-server)\n",
+				tag)
+		}
+		fmt.Fprintln(opts.Stderr, "run 'llamavm use <installed tag>' or 'llamavm install latest'")
 		return ExitNotFound
 	}
 
@@ -54,4 +66,10 @@ func Run(opts Options) int {
 		return ExitNotFound
 	}
 	return 0
+}
+
+// isDir reports whether path is an existing directory.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

@@ -41,7 +41,7 @@ func runUninstall(deps *Deps, tag string) error {
 		}
 	}
 
-	// Garbage-collect llama-* shims that no remaining installed version
+	// Garbage-collect llama tool shims that no remaining installed version
 	// provides. With dynamic shim discovery, an old version may have
 	// installed shims for a tool no remaining version ships (e.g. a
 	// renamed binary upstream). Leave shims that are still backed by at

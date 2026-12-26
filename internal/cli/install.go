@@ -21,11 +21,29 @@ import (
 
 const llamaCppRepoURL = "https://github.com/ggml-org/llama.cpp.git"
 
-// llamaBinaryPrefix is the namespace llamavm shims into PATH. Anything in
-// build/bin that starts with this prefix and is executable gets a symlink
-// in <version>/bin/ and a shim in ~/.llamavm/shims/. Other build artifacts
-// (test runners, ggml utilities) are left alone.
+// llamaBinaryPrefix and unifiedBinaryName make up the namespace llamavm
+// shims into PATH. An executable regular file in build/bin that starts with
+// the prefix, or is named exactly llama, gets a symlink in <version>/bin/
+// and a shim in ~/.llamavm/shims/. Other build artifacts (test runners,
+// ggml utilities) are left alone.
 const llamaBinaryPrefix = "llama-"
+
+// unifiedBinaryName is the single llama executable newer llama.cpp builds
+// ship next to the legacy tools (`llama serve`, `llama cli`, ...). Older
+// releases do not have it.
+const unifiedBinaryName = "llama"
+
+// isLlamaTool reports whether name is in the namespace llamavm shims: the
+// unified llama or a legacy llama-* tool.
+func isLlamaTool(name string) bool {
+	return name == unifiedBinaryName || strings.HasPrefix(name, llamaBinaryPrefix)
+}
+
+// isGenuineExecutable reports whether info (from Lstat) describes an
+// executable regular file: not a directory, not a symlink.
+func isGenuineExecutable(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+}
 
 var validTagRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -64,6 +82,13 @@ func runInstall(ctx context.Context, deps *Deps, requested, channel string) erro
 		fmt.Fprintf(deps.Stdout, "%s is already installed\n", tag)
 		// Still leave a working setup behind: `install` is what doctor
 		// and the shim's own error point at. No network, no rebuild.
+		linked, err := linkUnifiedLlama(ctx, deps, tag)
+		switch {
+		case err != nil:
+			fmt.Fprintf(deps.Stderr, "llamavm: warning: could not link the unified llama executable for %s: %v\n", tag, err)
+		case linked:
+			fmt.Fprintf(deps.Stdout, "Linked the unified llama executable for %s\n", tag)
+		}
 		names, err := shimNames(filepath.Join(deps.Store.VersionDir(tag), "bin"))
 		if err != nil {
 			return fmt.Errorf("list %s binaries: %w", tag, err)
@@ -188,8 +213,9 @@ func settleShimsAndActive(deps *Deps, tag string) error {
 }
 
 // discoverLlamaBinaries returns the names (sorted) of all executable
-// regular-file build artifacts in buildBinDir whose filename starts with
-// llamaBinaryPrefix. Symlinks are skipped: cmake produces lib*.dylib
+// regular-file build artifacts in buildBinDir that are llama tools (see
+// isLlamaTool): the unified llama, when the release has it, and every
+// llama-* tool. Symlinks are skipped: cmake produces lib*.dylib
 // symlink chains in this dir; we only want the underlying tool binaries.
 //
 // Returns an error when buildBinDir is missing (build problem) or when no
@@ -203,24 +229,18 @@ func discoverLlamaBinaries(buildBinDir string) ([]string, error) {
 	var names []string
 	for _, e := range entries {
 		name := e.Name()
-		if !strings.HasPrefix(name, llamaBinaryPrefix) {
+		if !isLlamaTool(name) {
 			continue
 		}
-		// Regular files only — skip directories and symlinks.
-		if e.Type()&(os.ModeDir|os.ModeSymlink) != 0 {
-			continue
-		}
+		// Executable regular files only — skip directories and symlinks.
 		info, err := e.Info()
-		if err != nil {
+		if err != nil || !isGenuineExecutable(info) {
 			continue
-		}
-		if info.Mode()&0o111 == 0 {
-			continue // not executable
 		}
 		names = append(names, name)
 	}
 	if len(names) == 0 {
-		return nil, fmt.Errorf("no %s* executables found in %s — the build succeeded but produced nothing usable", llamaBinaryPrefix, buildBinDir)
+		return nil, fmt.Errorf("no %s or %s* executables found in %s — the build succeeded but produced nothing usable", unifiedBinaryName, llamaBinaryPrefix, buildBinDir)
 	}
 	sort.Strings(names)
 	return names, nil
@@ -247,9 +267,10 @@ func summarizeShims(names []string) string {
 // overriding the cmake hint — hence this post-build pass via macOS's
 // install_name_tool (already required as part of Xcode CLT).
 //
-// Touches all *.dylib files plus any executable starting with `llama-`.
-// Other tools produced by the build (e.g. export-graph-ops) are left
-// alone since they are not exposed via shims.
+// Touches all *.dylib files plus the llama tools (the unified llama and
+// any executable starting with `llama-`). Other tools produced by the
+// build (e.g. export-graph-ops) are left alone since they are not exposed
+// via shims.
 func relocateRpaths(ctx context.Context, runner CommandRunner, binDir string, logWriter io.Writer) error {
 	entries, err := os.ReadDir(binDir)
 	if err != nil {
@@ -289,12 +310,51 @@ func relocateRpaths(ctx context.Context, runner CommandRunner, binDir string, lo
 }
 
 // shouldRelocate returns true for files we want to make position-independent:
-// any dylib, plus any binary in the llama-* namespace.
+// any dylib, plus the unified llama and any binary in the llama-* namespace.
 func shouldRelocate(name string) bool {
 	if filepath.Ext(name) == ".dylib" {
 		return true
 	}
-	return strings.HasPrefix(name, llamaBinaryPrefix)
+	return isLlamaTool(name)
+}
+
+// linkUnifiedLlama brings the unified llama into an installed version that
+// built it but never linked it: versions installed by a llamavm that only
+// kept llama-* tools. It relocates the binary's rpath the way install does
+// and adds the bin/llama symlink, reporting whether it linked anything. A
+// version that already has bin/llama, or did not build a genuine llama
+// executable, is left alone.
+func linkUnifiedLlama(ctx context.Context, deps *Deps, tag string) (bool, error) {
+	versionDir := deps.Store.VersionDir(tag)
+	if _, err := os.Lstat(filepath.Join(versionDir, "bin", unifiedBinaryName)); !os.IsNotExist(err) {
+		return false, nil
+	}
+	source := filepath.Join(versionDir, "source")
+	built := filepath.Join(source, "build", "bin", unifiedBinaryName)
+	info, err := os.Lstat(built)
+	if err != nil || !isGenuineExecutable(info) {
+		return false, nil
+	}
+
+	// The build ran in staging, so llama's LC_RPATH still names the staging
+	// build dir, which the rename to the final dir left dangling. Delete it
+	// and any @loader_path from an earlier interrupted run (either may be
+	// absent, so failures are expected), then add @loader_path, which must
+	// succeed for llama to find its dylibs.
+	var log bytes.Buffer
+	stagingBin := filepath.Join(deps.Store.StagingDir(tag), "source", "build", "bin")
+	_ = deps.Git.Run(ctx, "install_name_tool", []string{"-delete_rpath", stagingBin, built}, "", &log, &log)
+	_ = deps.Git.Run(ctx, "install_name_tool", []string{"-delete_rpath", "@loader_path", built}, "", &log, &log)
+	if err := deps.Git.Run(ctx, "install_name_tool", []string{"-add_rpath", "@loader_path", built}, "", &log, &log); err != nil {
+		if detail := strings.TrimSpace(log.String()); detail != "" {
+			return false, fmt.Errorf("install_name_tool -add_rpath: %w: %s", err, detail)
+		}
+		return false, fmt.Errorf("install_name_tool -add_rpath: %w", err)
+	}
+	if err := symlinkBinaries(versionDir, source, []string{unifiedBinaryName}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // symlinkBinaries creates staging/bin/<name> -> ../source/build/bin/<name>
