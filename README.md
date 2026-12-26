@@ -92,7 +92,7 @@ llamavm current -v          # → b9010 (from /Users/greg/.llamavm/current)
 
 ## Capability manifest
 
-`llamavm manifest [<tag>]` describes what an installed version can do: which executables it ships, whether to launch its server as `llama serve` (the unified executable) or `llama-server`, which server options it accepts, and its version output. Without a tag it describes the active version.
+`llamavm manifest [<tag>]` describes what an installed version can do: which executables it ships, whether to launch its server as `llama-server` or `llama serve-child` (the unified executable), which server options it accepts, and its version output. Without a tag it describes the active version.
 
 ```
 $ llamavm manifest b13718
@@ -133,7 +133,7 @@ The manifest is computed from the version directory every time you run the comma
              "compiler": "AppleClang 21.0.0.21000503", "target": "Darwin arm64"},
     "output": "version: 1.2.0-dev (build 1, commit 5595b90)\nbuilt with AppleClang 21.0.0.21000503 for Darwin arm64"
   },
-  "unified": {"probe": null, "subcommands": null, "serve": "absent"},
+  "unified": {"probe": null, "subcommands": null, "serve": "absent", "serve_child": "absent"},
   "server": {
     "entrypoint": "legacy",
     "command": [".../bin/llama-server"],
@@ -152,10 +152,10 @@ The manifest is computed from the version directory every time you run the comma
 | `executables.names` | Runnable `llama` and `llama-*` entries in `<version>/bin`, sorted. Dangling symlinks are left out. |
 | `executables.unified`, `executables.legacy_server` | Whether `bin/llama` and `bin/llama-server` exist: `present` or `absent`. |
 | `version.info` | Parsed from `--version` output (asked of `llama`, then `llama-server`, then `llama-cli`), or `null` when it couldn't be parsed. `version.output` keeps the raw text. |
-| `unified.subcommands` | Commands listed by `llama --help`, or `null` unless that probe is `ok`. `unified.serve` says whether `llama serve` exists. |
-| `server.entrypoint` | `unified`, `legacy` or `none` (no server executable installed). |
+| `unified.subcommands` | Commands listed by `llama help all` (which includes hidden ones), or `null` unless that probe is `ok`. `unified.serve` and `unified.serve_child` say whether `llama serve` and `llama serve-child` exist. |
+| `server.entrypoint` | `legacy` (`llama-server`), `unified` (`llama serve-child`) or `none` (neither is installed). |
 | `server.command` | The argv to launch the server with; append your own flags. Empty when `entrypoint` is `none`. |
-| `server.flags` | Each tracked flag: `--ple`, `--load-mode`, `--lazy-mode`, `--mmproj`, `--models-dir`, `--models-preset`, `--models-max`, `--jinja`, `--embedding`, `--rerank`, `--sleep-idle-seconds`. |
+| `server.flags` | Each tracked flag: `--ple`, `--shard`, `--ctx-size-draft`, `--flash-attn`, `--api-key-file`, `--moe-cache-fit`, `--load-mode`, `--lazy-mode`, `--mmproj`, `--models-dir`, `--models-preset`, `--models-max`, `--jinja`, `--embedding`, `--rerank`, `--sleep-idle-seconds`. |
 | `server.options` | Every long option in the server's `--help`. |
 | `probes` | Every command run, in order, including fallbacks that weren't chosen. |
 
@@ -176,7 +176,9 @@ Capabilities are tri-state:
 
 `server.options` is complete only when `server.probe.status` is `ok`. Apply the same rule to any flag that isn't tracked: if it's listed, it's present; if it's missing and the probe is `ok`, it's absent; otherwise it's unknown.
 
-The server entrypoint is chosen as follows. If `bin/llama` exists and `llama --help` doesn't rule out `serve`, llamavm probes `llama serve --help`. If that probe isn't `ok` and `bin/llama-server` exists, it probes `llama-server --help`. The first `ok` probe wins. If none is `ok`, the first candidate is reported along with its failed probe, and its flags are `unknown`.
+The server entrypoint is chosen in the same order llamactl uses. If `bin/llama-server` exists, llamavm probes `llama-server --help`. If that probe isn't `ok`, `bin/llama` exists and `llama help all` doesn't rule out `serve-child`, it probes `llama serve-child --help`. The first `ok` probe wins. If none is `ok`, the first candidate is reported along with its failed probe, and its flags are `unknown`.
+
+`llama serve` is never reported as the server entrypoint. Since b13446 it hands the model to llama.cpp's shared background router (`llama service`), which keeps running after the process that started it exits, so a supervisor such as launchd can't stop it. `llama serve-child` arrived in the same change and runs a standalone server like `llama-server`; it is an upstream internal subcommand, which is why `llama-server` comes first. Builds before b13446, including stable v1.2.0, have no `serve-child`, but they always ship `llama-server`.
 
 ## Benchmarking
 

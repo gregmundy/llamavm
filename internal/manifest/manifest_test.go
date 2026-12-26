@@ -73,6 +73,24 @@ func wantFlags(t *testing.T, m Manifest, want Status, flags ...string) {
 	}
 }
 
+// removedByB13718 are tracked flags that b13718's server no longer has.
+var removedByB13718 = []string{"--ctx-size-draft"}
+
+// wantB13718Flags checks the tracked flags against b13718's server help.
+func wantB13718Flags(t *testing.T, m Manifest) {
+	t.Helper()
+	if len(m.Server.Flags) != len(TrackedServerFlags) {
+		t.Fatalf("flags = %v, want one entry per tracked flag", m.Server.Flags)
+	}
+	for _, f := range TrackedServerFlags {
+		want := Present
+		if slices.Contains(removedByB13718, f) {
+			want = Absent
+		}
+		wantFlags(t, m, want, f)
+	}
+}
+
 func wantAllFlags(t *testing.T, m Manifest, want Status) {
 	t.Helper()
 	if len(m.Server.Flags) != len(TrackedServerFlags) {
@@ -104,7 +122,7 @@ func TestBuild_LegacyOnly(t *testing.T) {
 	if m.Executables.Unified != Absent || m.Executables.LegacyServer != Present {
 		t.Errorf("executables = %+v", m.Executables)
 	}
-	if m.Unified.Probe != nil || m.Unified.Serve != Absent || m.Unified.Subcommands != nil {
+	if m.Unified.Probe != nil || m.Unified.Serve != Absent || m.Unified.ServeChild != Absent || m.Unified.Subcommands != nil {
 		t.Errorf("unified = %+v, want absent and not probed", m.Unified)
 	}
 	if m.Server.Entrypoint != EntrypointLegacy {
@@ -116,7 +134,7 @@ func TestBuild_LegacyOnly(t *testing.T) {
 	if m.Server.Probe == nil || m.Server.Probe.Status != ProbeOK {
 		t.Fatalf("server probe = %+v", m.Server.Probe)
 	}
-	wantAllFlags(t, m, Present)
+	wantB13718Flags(t, m)
 	if !slices.Contains(m.Server.Options, "--port") {
 		t.Errorf("options missing --port")
 	}
@@ -148,35 +166,39 @@ func TestBuild_FlagMissingFromRecognizedHelpIsAbsent(t *testing.T) {
 	wantFlags(t, m, Present, "--load-mode", "--mmproj", "--models-dir")
 }
 
-func TestBuild_UnifiedAndLegacyPrefersUnified(t *testing.T) {
+func TestBuild_UnifiedAndLegacyPrefersLegacy(t *testing.T) {
 	dir := versionDir(t, "llama", "llama-server", "llama-cli")
 	serverHelp := readFixture(t, "b13718-llama-server-help.txt")
 	p := &fakeProber{results: map[string]ProbeResult{
-		"llama --help":        ok(readFixture(t, "b13718-llama-help.txt"), ""),
-		"llama serve --help":  ok(serverHelp, ""),
-		"llama --version":     ok(readFixture(t, "b13718-version.txt"), ""),
-		"llama-server --help": ok(serverHelp, ""),
+		"llama help all":           ok(readFixture(t, "b13718-llama-help-all.txt"), ""),
+		"llama serve-child --help": ok(serverHelp, ""),
+		"llama --version":          ok(readFixture(t, "b13718-version.txt"), ""),
+		"llama-server --help":      ok(serverHelp, ""),
 	}}
 	m := build(t, dir, p)
 
 	if m.Executables.Unified != Present || m.Executables.LegacyServer != Present {
 		t.Errorf("executables = %+v", m.Executables)
 	}
-	if m.Unified.Probe == nil || m.Unified.Probe.Status != ProbeOK || m.Unified.Serve != Present {
+	if m.Unified.Probe == nil || m.Unified.Probe.Status != ProbeOK || m.Unified.Serve != Present || m.Unified.ServeChild != Present {
 		t.Errorf("unified = %+v", m.Unified)
 	}
-	if !slices.Contains(m.Unified.Subcommands, "serve") || !slices.Contains(m.Unified.Subcommands, "service") {
-		t.Errorf("subcommands = %v", m.Unified.Subcommands)
+	for _, sub := range []string{"serve", "serve-child", "service"} {
+		if !slices.Contains(m.Unified.Subcommands, sub) {
+			t.Errorf("subcommands = %v, missing %s", m.Unified.Subcommands, sub)
+		}
 	}
-	if m.Server.Entrypoint != EntrypointUnified {
+	if m.Server.Entrypoint != EntrypointLegacy {
 		t.Fatalf("entrypoint = %q", m.Server.Entrypoint)
 	}
-	if got, want := m.Server.Command, []string{filepath.Join(dir, "bin", "llama"), "serve"}; !slices.Equal(got, want) {
+	if got, want := m.Server.Command, []string{filepath.Join(dir, "bin", "llama-server")}; !slices.Equal(got, want) {
 		t.Errorf("command = %v, want %v", got, want)
 	}
-	wantAllFlags(t, m, Present)
-	if slices.Contains(p.calls, "llama-server --help") {
-		t.Errorf("legacy server should not be probed once unified serve works; calls=%v", p.calls)
+	wantB13718Flags(t, m)
+	for _, c := range p.calls {
+		if strings.HasPrefix(c, "llama serve") {
+			t.Errorf("unified server probed although llama-server works: %v", p.calls)
+		}
 	}
 	if m.Version.Probe == nil || filepath.Base(m.Version.Probe.Command[0]) != "llama" {
 		t.Errorf("version should come from the unified binary; probe=%+v", m.Version.Probe)
@@ -186,14 +208,53 @@ func TestBuild_UnifiedAndLegacyPrefersUnified(t *testing.T) {
 	}
 }
 
+func TestBuild_UnifiedOnlyUsesServeChild(t *testing.T) {
+	dir := versionDir(t, "llama")
+	p := &fakeProber{results: map[string]ProbeResult{
+		"llama help all":           ok(readFixture(t, "b13718-llama-help-all.txt"), ""),
+		"llama serve-child --help": ok(readFixture(t, "b13718-llama-server-help.txt"), ""),
+		"llama --version":          ok(readFixture(t, "b13718-version.txt"), ""),
+	}}
+	m := build(t, dir, p)
+	if m.Server.Entrypoint != EntrypointUnified {
+		t.Fatalf("entrypoint = %q", m.Server.Entrypoint)
+	}
+	if got, want := m.Server.Command, []string{filepath.Join(dir, "bin", "llama"), "serve-child"}; !slices.Equal(got, want) {
+		t.Errorf("command = %v, want %v", got, want)
+	}
+	wantB13718Flags(t, m)
+	if slices.Contains(p.calls, "llama serve --help") {
+		t.Errorf("llama serve must never be probed as a server; calls=%v", p.calls)
+	}
+}
+
+// Before b13446 (e.g. stable v1.2.0) there is no serve-child. llama-server
+// ships next to llama in every such build; without it there is no entrypoint.
+func TestBuild_UnifiedWithoutServeChildIsNoEntrypoint(t *testing.T) {
+	help := "Usage: llama <command> [options]\n\nAvailable commands:\n  serve           HTTP API server\n  service         Manage the background server\n  version         Show version\n\n"
+	dir := versionDir(t, "llama")
+	p := &fakeProber{results: map[string]ProbeResult{"llama help all": ok(help, "")}}
+	m := build(t, dir, p)
+	if m.Unified.Serve != Present || m.Unified.ServeChild != Absent {
+		t.Errorf("unified = %+v", m.Unified)
+	}
+	if m.Server.Entrypoint != EntrypointNone || m.Server.Probe != nil {
+		t.Errorf("server = %+v, want none", m.Server)
+	}
+	for _, c := range p.calls {
+		if strings.HasPrefix(c, "llama serve") {
+			t.Errorf("probed %q", c)
+		}
+	}
+}
+
 func TestBuild_UnifiedThatCannotStartFallsBackToLegacy(t *testing.T) {
 	// The unified binary in a build tree can't find its dylibs.
 	dyld := ProbeResult{ExitCode: -1, Err: errors.New("signal: abort trap"),
 		Stderr: "dyld[53327]: Library not loaded: @rpath/libllama-cli-impl.dylib\n  Referenced from: ...\n"}
 	dir := versionDir(t, "llama", "llama-server")
 	p := &fakeProber{results: map[string]ProbeResult{
-		"llama --help":           dyld,
-		"llama serve --help":     dyld,
+		"llama help all":         dyld,
 		"llama --version":        dyld,
 		"llama-server --help":    ok(readFixture(t, "b13718-llama-server-help.txt"), ""),
 		"llama-server --version": ok("", readFixture(t, "b13718-version.txt")),
@@ -209,13 +270,13 @@ func TestBuild_UnifiedThatCannotStartFallsBackToLegacy(t *testing.T) {
 	if m.Unified.Probe.ExitCode != nil {
 		t.Errorf("exit_code = %v, want null for an abnormal exit", *m.Unified.Probe.ExitCode)
 	}
-	if m.Unified.Serve != Unknown || m.Unified.Subcommands != nil {
-		t.Errorf("unified = %+v, want serve unknown and no subcommand list", m.Unified)
+	if m.Unified.Serve != Unknown || m.Unified.ServeChild != Unknown || m.Unified.Subcommands != nil {
+		t.Errorf("unified = %+v, want serve and serve-child unknown and no subcommand list", m.Unified)
 	}
 	if m.Server.Entrypoint != EntrypointLegacy || m.Server.Probe.Status != ProbeOK {
 		t.Fatalf("server = %+v", m.Server)
 	}
-	wantAllFlags(t, m, Present)
+	wantB13718Flags(t, m)
 	if m.Version.Info == nil || filepath.Base(m.Version.Probe.Command[0]) != "llama-server" {
 		t.Errorf("version = %+v", m.Version)
 	}
@@ -225,14 +286,14 @@ func TestBuild_UnifiedWithoutServeSkipsUnifiedServer(t *testing.T) {
 	help := "Usage: llama <command> [options]\n\nAvailable commands:\n  cli             Command-line interactive interface\n  version         Show version\n\n"
 	dir := versionDir(t, "llama", "llama-server")
 	p := &fakeProber{results: map[string]ProbeResult{
-		"llama --help":        ok(help, ""),
+		"llama help all":      ok(help, ""),
 		"llama-server --help": ok(readFixture(t, "b13718-llama-server-help.txt"), ""),
 	}}
 	m := build(t, dir, p)
 	if m.Unified.Serve != Absent {
 		t.Errorf("serve = %q, want absent", m.Unified.Serve)
 	}
-	if slices.Contains(p.calls, "llama serve --help") {
+	if slices.Contains(p.calls, "llama serve-child --help") || slices.Contains(p.calls, "llama serve --help") {
 		t.Errorf("should not probe a subcommand the help says is absent; calls=%v", p.calls)
 	}
 	if m.Server.Entrypoint != EntrypointLegacy {
@@ -407,7 +468,7 @@ func TestBuild_RealProcesses(t *testing.T) {
 	if m.Server.Entrypoint != EntrypointLegacy || m.Server.Probe.Status != ProbeOK {
 		t.Fatalf("server = %+v", m.Server)
 	}
-	wantAllFlags(t, m, Present)
+	wantB13718Flags(t, m)
 	if m.Version.Info == nil || m.Version.Info.Commit != "5595b90" {
 		t.Errorf("version = %+v", m.Version)
 	}

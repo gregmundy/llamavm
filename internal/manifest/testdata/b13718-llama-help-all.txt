@@ -1,0 +1,20 @@
+Usage: llama <command> [options]
+
+Available commands:
+  serve           HTTP API server
+  cli             Command-line interactive interface
+  update          Update llama to the latest release
+  download        Download a model
+  service         Manage the background server
+  serve-child     HTTP API server instance started by a router
+  completion      Text completion
+  bench           Benchmark prompt processing and text generation
+  batched-bench   Benchmark batched decoding performance
+  fit-params      Compute parameters to fit a model in device memory
+  quantize        Quantize a model
+  perplexity      Compute model perplexity and KL divergence
+  version         Show version
+  licenses        Show third-party licenses
+  help            Show available commands
+
+Run 'llama <command> --help' for command-specific usage.

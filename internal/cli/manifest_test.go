@@ -152,7 +152,7 @@ func TestManifest_DefaultsToActiveVersion(t *testing.T) {
 
 func TestManifest_TextOutput(t *testing.T) {
 	p := legacyProber()
-	p.results["llama --help"] = manifest.ProbeResult{ExitCode: -1, Err: errors.New("signal: abort trap"),
+	p.results["llama help all"] = manifest.ProbeResult{ExitCode: -1, Err: errors.New("signal: abort trap"),
 		Stderr: "dyld[1]: Library not loaded: @rpath/libllama-cli-impl.dylib\n"}
 	deps, versionDir := manifestDeps(t, p, "llama", "llama-server", "llama-cli")
 	out, _, err := runRoot(t, deps, "manifest", "b13718")
@@ -169,7 +169,7 @@ func TestManifest_TextOutput(t *testing.T) {
 		"Server:       legacy: " + filepath.Join(versionDir, "bin", "llama-server") + " (help: ok)",
 		"  --load-mode           present",
 		"  --ple                 absent",
-		"llama --help: failed: dyld[1]: Library not loaded",
+		"llama help all: failed: dyld[1]: Library not loaded",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q\nfull output:\n%s", want, out)

@@ -43,9 +43,9 @@ const (
 
 // Server entrypoints.
 const (
-	EntrypointUnified = "unified" // `llama serve`
+	EntrypointUnified = "unified" // `llama serve-child`
 	EntrypointLegacy  = "legacy"  // `llama-server`
-	EntrypointNone    = "none"    // no server executable is installed
+	EntrypointNone    = "none"    // no standalone server entrypoint is installed
 )
 
 // UnifiedName is the unified llama.cpp executable; LegacyServerName is the
@@ -59,6 +59,11 @@ const (
 // other option can be looked up in Server.Options.
 var TrackedServerFlags = []string{
 	"--ple",
+	"--shard",
+	"--ctx-size-draft",
+	"--flash-attn",
+	"--api-key-file",
+	"--moe-cache-fit",
 	"--load-mode",
 	"--lazy-mode",
 	"--mmproj",
@@ -108,12 +113,18 @@ type VersionSection struct {
 
 // UnifiedSection describes the unified `llama` executable.
 type UnifiedSection struct {
-	// Probe is `llama --help`; null when the executable is absent.
+	// Probe is `llama help all`, which also lists hidden commands such as
+	// serve-child; null when the executable is absent.
 	Probe *ProbeRecord `json:"probe"`
-	// Subcommands are listed by `llama --help`; null unless the probe is ok.
+	// Subcommands are listed by `llama help all`; null unless the probe is ok.
 	Subcommands []string `json:"subcommands"`
 	// Serve is whether `llama serve` exists.
 	Serve Status `json:"serve"`
+	// ServeChild is whether `llama serve-child` exists: a standalone server.
+	// It arrived in b13446 together with the change that makes `llama serve`
+	// hand models to a shared background router, so it is the only unified
+	// form reported as a server entrypoint.
+	ServeChild Status `json:"serve_child"`
 }
 
 // ServerSection says how to launch the HTTP server and which options it takes.
@@ -189,28 +200,31 @@ func Build(ctx context.Context, in Input, p Prober, opts Options) (Manifest, err
 	legacyPath := filepath.Join(bin, LegacyServerName)
 
 	// Unified executable: which subcommands it offers.
-	m.Unified.Serve = Absent
+	m.Unified.Serve, m.Unified.ServeChild = Absent, Absent
 	if m.Executables.Unified == Present {
-		rec, out := b.probe([]string{unifiedPath, "--help"}, func(out string) bool {
+		rec, out := b.probe([]string{unifiedPath, "help", "all"}, func(out string) bool {
 			return len(ParseSubcommands(out)) > 0
 		})
 		m.Unified.Probe = rec
-		m.Unified.Serve = Unknown
+		m.Unified.Serve, m.Unified.ServeChild = Unknown, Unknown
 		if rec.Status == ProbeOK {
 			m.Unified.Subcommands = ParseSubcommands(out)
 			m.Unified.Serve = presence(slices.Contains(m.Unified.Subcommands, "serve"))
+			m.Unified.ServeChild = presence(slices.Contains(m.Unified.Subcommands, "serve-child"))
 		}
 	}
 
-	// Server: prefer `llama serve`, fall back to `llama-server`; the first
-	// whose help is understood wins, else the first candidate stands with
-	// its failed probe.
+	// Server: prefer `llama-server`, fall back to `llama serve-child`, the
+	// same order llamactl uses. `llama serve` is never an entrypoint: with a
+	// model it starts or reuses llama.cpp's shared background router, which
+	// outlives the process that launched it. The first candidate whose help
+	// is understood wins, else the first stands with its failed probe.
 	var candidates []serverCandidate
-	if m.Unified.Serve != Absent {
-		candidates = append(candidates, serverCandidate{EntrypointUnified, []string{unifiedPath, "serve"}})
-	}
 	if m.Executables.LegacyServer == Present {
 		candidates = append(candidates, serverCandidate{EntrypointLegacy, []string{legacyPath}})
+	}
+	if m.Unified.ServeChild != Absent {
+		candidates = append(candidates, serverCandidate{EntrypointUnified, []string{unifiedPath, "serve-child"}})
 	}
 	m.Server = ServerSection{Entrypoint: EntrypointNone, Command: []string{}, Options: []string{}}
 	var chosenOut string
