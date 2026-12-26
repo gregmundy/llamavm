@@ -49,6 +49,18 @@ llamavm pin b9009           # writes .llama-version here
 
 `llama-cli`, `llama-server`, and `llama-quantize` are now on your PATH and dispatch to the active version automatically. Per-directory pinning takes precedence over the global `current` file.
 
+### The unified `llama` command
+
+Newer llama.cpp releases also build a single `llama` executable with subcommands (`llama serve`, `llama cli`, `llama version`, ...). When the installed version has it, llamavm shims it like the other tools and passes your arguments through unchanged:
+
+```bash
+llama serve -m ~/models/model.gguf --port 8080
+```
+
+Older releases ship only the `llama-*` tools. If the active (or pinned) version has no `llama`, the shim exits with status 127 and says so; it never runs a `llama-*` tool in its place. The `llama-*` tools keep working in every version, so scripts that must run against both old and new releases should call those. `llamavm info` shows whether a version has `llama`.
+
+Versions installed with an older llamavm built `llama` but didn't link it. Run `llamavm install <tag>` on that tag to link and shim it without rebuilding.
+
 ## Release channels
 
 ```bash
@@ -79,9 +91,10 @@ Source: from /Users/greg/.llamavm/current
 Build:  d05fe1d (llama.cpp git SHA)
 Path:   /Users/greg/.llamavm/versions/b9010
 Built:  2026-05-02 20:50 EDT
+Tools:  49 llama-* tools (no unified llama)
 ```
 
-In a directory with a pin file, `Source:` will show `pinned at <path>` instead, so you always know where the resolved tag came from. The `Build:` SHA is what `llama-cli --version` reports — handy for cross-referencing bug reports against upstream commits.
+In a directory with a pin file, `Source:` will show `pinned at <path>` instead, so you always know where the resolved tag came from. `Tools:` says whether the version has the unified `llama` executable; a newer release shows something like `llama (unified) + 46 llama-* tools`. The `Build:` SHA is what `llama-cli --version` reports — handy for cross-referencing bug reports against upstream commits.
 
 For a quick scriptable check:
 
@@ -137,11 +150,11 @@ Run any subcommand with `--help` for full options.
 
 `llamavm install <tag>` clones llama.cpp at the given tag into a staging directory, runs the standard cmake build with Metal enabled, and atomically renames the result into `~/.llamavm/versions/<tag>/`. Failed builds leave no trace in `llamavm list`. The first install becomes the active version, and so does any install made while `~/.llamavm/current` names a version that isn't installed; otherwise the active version is left alone.
 
-After the build completes, llamavm scans `<version>/source/build/bin/` for executable files matching `llama-*` and drops a small Go shim binary into `~/.llamavm/shims/` for each one — typically ~50 tools per current llama.cpp release (`llama-cli`, `llama-server`, `llama-bench`, `llama-embedding`, `llama-tokenize`, `llama-perplexity`, `llama-mtmd-cli`, ...). Future llama.cpp releases that ship new tools get shimmed automatically with no llamavm change. When invoked, each shim walks up from the current directory looking for `.llama-version`, then falls back to `~/.llamavm/current`, then `exec`s the corresponding binary inside the resolved version's directory. Shim overhead is under 50ms.
+After the build completes, llamavm scans `<version>/source/build/bin/` for executable files named `llama` or matching `llama-*` and drops a small Go shim binary into `~/.llamavm/shims/` for each one — typically ~50 tools per current llama.cpp release (`llama-cli`, `llama-server`, `llama-bench`, `llama-embedding`, `llama-tokenize`, `llama-perplexity`, `llama-mtmd-cli`, ...). Future llama.cpp releases that ship new tools get shimmed automatically with no llamavm change. When invoked, each shim walks up from the current directory looking for `.llama-version`, then falls back to `~/.llamavm/current`, then `exec`s the corresponding binary inside the resolved version's directory. Shim overhead is under 50ms.
 
 `llamavm install` and `llamavm uninstall` both garbage-collect shims that no installed version provides (tools dropped upstream). A shim still backed by any installed version is kept, so `llamavm use <older tag>` keeps working. `install` also replaces existing shims that differ from the current `llamavm-shim` binary, so shim fixes from a llamavm upgrade arrive the next time you run `install`. `llamavm doctor` fails on orphan shims and names them; a shim that only a non-active version provides is reported as a note.
 
-Installing a tag that is already installed doesn't rebuild it, but it does repair the setup around it: missing or outdated shims for that version are rewritten, orphan shims are pruned, and the tag becomes active if `~/.llamavm/current` names a version that isn't installed. `llamavm install <installed tag>` is the fix for most `llamavm doctor` shim failures.
+Installing a tag that is already installed doesn't rebuild it, but it does repair the setup around it: a `llama` executable that was built but not linked is linked, missing or outdated shims for that version are rewritten, orphan shims are pruned, and the tag becomes active if `~/.llamavm/current` names a version that isn't installed. `llamavm install <installed tag>` is the fix for most `llamavm doctor` shim failures.
 
 ## Uninstall
 
