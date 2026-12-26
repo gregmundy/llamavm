@@ -18,6 +18,7 @@ import (
 	"github.com/gregmundy/llamavm/internal/builder"
 	"github.com/gregmundy/llamavm/internal/cli"
 	gh "github.com/gregmundy/llamavm/internal/github"
+	"github.com/gregmundy/llamavm/internal/manifest"
 	"github.com/gregmundy/llamavm/internal/shim"
 	"github.com/gregmundy/llamavm/internal/version"
 )
@@ -78,6 +79,7 @@ func main() {
 		Resolver:        resolver,
 		ShimInstaller:   installer,
 		Benchmarker:     benchmarker,
+		Prober:          manifest.ExecProber{},
 		Stdout:          os.Stdout,
 		Stderr:          os.Stderr,
 		Now:             time.Now,
